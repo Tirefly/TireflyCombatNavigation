@@ -1,0 +1,21 @@
+schema: spec-driven
+
+context: |
+  Language: zh-CN
+  All artifacts must be written in zh-CN.
+  Keep OpenSpec structural headings and SHALL/MUST keywords in English.
+
+  Project: TireflyCombatNavigation (TCN) — UE 5.9 通用 30Hz 确定性 2.5D 战斗导航与动态避障插件。
+  Modules:
+    - TireflyCombatNavigation (Runtime): 纯 C++ 确定性内核（FTcnPathMap / FTcnPathfinder / FTcnNavWorld）+ 可插拔静态层（ITcnStaticNavProvider）+ UE 反射托管壳（UTcnNavSubsystem / UTcnNavSyncComponent / UTcnNavTuningDataAsset）。
+    - TireflyCombatNavigationDebug (DeveloperTool): PIE 可视化绘制 + 6 场景 3600 帧纯内核 AutomationTest（Shipping 剥离）。
+    - TireflyCombatNavigationDemo (Runtime): 纯 C++ + 极简 UMG + BasicShapes/ISM 100% 复刻 3D Demo（零 SoloAS / 零外部美术依赖）。
+  Hard Constraints (Q1-Q7):
+    - 静态地形与宏观寻路通过 ITcnStaticNavProvider 抽象（RecastNavMesh + 纯栅格），动态占位/动态墙/局部 8 向 A*/后退前复核/步进避让完全自研，禁止依赖 DetourCrowd。
+    - 单层 2.5D 地形边界（细格缓存 SurfaceHeightZ，不支持上下多层重叠战斗平面）。
+    - 核心模拟世界完全脱离 AActor / UCharacterMovementComponent，使用纯结构体数组与代际安全句柄。
+    - 严禁核心模块引入宿主业务词汇（无阵营/兵种/HP/法力/技能/仇恨）；换目标采用策略反转（宿主供候选集 + 插件几何可达性仲裁）。
+    - 面向 Blueprint 与 SoloAS（UE 5.9）无痛反射：值类型代际句柄、全反射签名、DYNAMIC_MULTICAST_DELEGATE，所有公开 UFUNCTION 一律按值返回或 bool + Out 参数，严禁返回 const FStruct&。
+    - 默认单实例（Default 主世界）+ 底层多实例就绪（CreateNavWorld / DestroyNavWorld）。
+    - 代码风格遵循 Tirefly Unreal C++ 规范（Tab 缩进、UTF-8 无 BOM、LF、模块根仅 Build.cs + Module.h/.cpp、Public/Private 分层、独立 LogChannel）。
+    - 验证双轨：纯内核 6 场景红线走 AutomationTest；运行时 Demo 与 SoloAS 联调必须走 UE5 编辑器 PIE，严禁无头命令冒充运行时验收。

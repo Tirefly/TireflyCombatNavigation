@@ -1,0 +1,75 @@
+{
+  "BuildId": "60738873",
+  "Modules": {
+    "TireflyCombatNavigation": {
+      "Classes": [
+        "TcnBlueprintLibrary",
+        "TcnNavSubsystem",
+        "TcnNavSyncComponent",
+        "TcnNavTuningDataAsset"
+      ],
+      "Structs": [
+        "TcnDynamicWallHandle",
+        "TcnDynamicWallParams",
+        "TcnForcedMotionRequest",
+        "TcnGridCoord",
+        "TcnGroupOrderParams",
+        "TcnNavTuningParams",
+        "TcnNavWorldHandle",
+        "TcnRect2D",
+        "TcnRetargetRequest",
+        "TcnRetargetResult",
+        "TcnUnitDynamicStats",
+        "TcnUnitHandle",
+        "TcnUnitInterpolatedPose",
+        "TcnUnitNavSnapshot",
+        "TcnUnitSpawnParams",
+        "TcnWorldConfig",
+        "TcnWorldDiagnostics",
+        "TcnWorldInitParams"
+      ],
+      "Enums": [
+        "ETcnForcedMotionKind",
+        "ETcnOrderType",
+        "ETcnRetargetStage"
+      ],
+      "Delegates": [
+        "TcnOnDynamicWallDisplacedUnits__DelegateSignature",
+        "TcnOnForcedMotionCompleted__DelegateSignature",
+        "TcnOnUnitReviewStateChanged__DelegateSignature"
+      ],
+      "ScriptNames": {}
+    },
+    "TireflyCombatNavigationDebug": {
+      "Classes": [
+        "TcnDebugDrawSubsystem"
+      ],
+      "Structs": [],
+      "Enums": [],
+      "Delegates": [],
+      "ScriptNames": {}
+    },
+    "TireflyCombatNavigationDemo": {
+      "Classes": [
+        "TcnDemoArenaActor",
+        "TcnDemoCameraPawn",
+        "TcnDemoGameMode",
+        "TcnDemoHud",
+        "TcnDemoPlayerController"
+      ],
+      "Structs": [
+        "TcnDemoDebugOptions",
+        "TcnDemoTeamStats",
+        "TcnDemoUnitStats"
+      ],
+      "Enums": [
+        "ETcnDemoArchetype",
+        "ETcnDemoScenarioId",
+        "ETcnDemoSimMode",
+        "ETcnDemoTeam"
+      ],
+      "Delegates": [],
+      "ScriptNames": {}
+    }
+  }
+}

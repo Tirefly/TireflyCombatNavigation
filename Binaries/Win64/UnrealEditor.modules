@@ -1,0 +1,9 @@
+{
+	"BuildId": "60738873",
+	"Modules": 
+	{
+		"TireflyCombatNavigation": "UnrealEditor-TireflyCombatNavigation.dll",
+		"TireflyCombatNavigationDebug": "UnrealEditor-TireflyCombatNavigationDebug.dll",
+		"TireflyCombatNavigationDemo": "UnrealEditor-TireflyCombatNavigationDemo.dll"
+	}
+}

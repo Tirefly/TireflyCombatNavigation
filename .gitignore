@@ -1,0 +1,58 @@
+# Visual Studio / IDE user files
+.vs/
+.vscode/
+.idea/
+*.xcodeproj
+*.xcworkspace
+*.sln
+*.slnx
+*.suo
+*.opensdf
+*.sdf
+*.VC.db
+*.VC.opendb
+.vsconfig
+
+# OS generated files
+.DS_Store
+Thumbs.db
+
+# Compiled Object / Precompiled Header / Library / Executable files
+*.slo
+*.lo
+*.o
+*.obj
+*.gch
+*.pch
+*.so
+*.dylib
+*.dll
+*.mod
+*.lai
+*.la
+*.a
+*.lib
+*.exp
+*.exe
+*.out
+*.app
+*.ipa
+*.pdb
+
+# Unreal Engine generated directories & built map data
+Intermediate/
+Saved/
+DerivedDataCache/
+Build/
+*_BuiltData.uasset
+
+# 预编译二进制产物：默认全部忽略
+Binaries/**
+
+# 例外：满足 LAC 策划/美术免编译直接打开编辑器的原则，
+# 逐级放行编辑器加载必需的模块 DLL、模块/类清单及构建收据（忽略 *.pdb）。
+!Binaries/Win64/
+!Binaries/Win64/*.dll
+!Binaries/Win64/*.target
+!Binaries/Win64/UnrealEditor.modules
+!Binaries/Win64/UnrealEditor.uclasses

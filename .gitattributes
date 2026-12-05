@@ -1,0 +1,19 @@
+# 统一文本文件行尾为 LF，不依赖本机 core.autocrlf / core.eol
+* text=auto eol=lf
+
+# UE 二进制资产（未启用 Git LFS，以二进制直接入库，防止 LF 归一化损坏资产）
+*.uasset    binary
+*.umap      binary
+*.ubulk     binary
+*.uexp      binary
+*.upk       binary
+
+# 预编译二进制与符号文件
+*.dll       binary
+*.exe       binary
+*.pdb       binary
+
+# UBT 构建收据与模块/类清单：Windows 工具链生成，禁止行尾归一化以保持逐字节一致
+*.target    -text
+*.modules   -text
+*.uclasses  -text
