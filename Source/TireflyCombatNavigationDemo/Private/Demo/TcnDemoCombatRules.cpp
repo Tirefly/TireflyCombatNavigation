@@ -7,8 +7,8 @@
 
 namespace
 {
-	constexpr double DemoWorldW = static_cast<double>(TcnConstants::DefaultGridWidth) * TcnConstants::DefaultCellSize;
-	constexpr double DemoWorldH = static_cast<double>(TcnConstants::DefaultGridHeight) * TcnConstants::DefaultCellSize;
+	constexpr double CombatWorldWidth = static_cast<double>(TcnConstants::DefaultGridWidth) * TcnConstants::DefaultCellSize;
+	constexpr double CombatWorldHeight = static_cast<double>(TcnConstants::DefaultGridHeight) * TcnConstants::DefaultCellSize;
 
 	double NormalizeAngleRad(double Angle)
 	{
@@ -347,8 +347,8 @@ int32 FTcnDemoCombatRules::SpawnUnitAtWorld(
 	}
 
 	const FVector2D ClampedWorld(
-		FMath::Clamp(WorldPos.X, BoardOrigin.X + 64.0, BoardOrigin.X + DemoWorldW - 64.0),
-		FMath::Clamp(WorldPos.Y, BoardOrigin.Y + 64.0, BoardOrigin.Y + DemoWorldH - 64.0));
+		FMath::Clamp(WorldPos.X, BoardOrigin.X + 64.0, BoardOrigin.X + CombatWorldWidth - 64.0),
+		FMath::Clamp(WorldPos.Y, BoardOrigin.Y + 64.0, BoardOrigin.Y + CombatWorldHeight - 64.0));
 
 	const FTcnDemoUnitStats& Stats = GetTeamStats(Team).GetStats(Archetype);
 	FTcnUnitSpawnParams SpawnParams = MakeNavSpawnParams(Team, Archetype, ClampedWorld, Stats);
@@ -502,8 +502,8 @@ void FTcnDemoCombatRules::IssueGroupOrder(
 			FTcnDemoUnitState* Unit = AliveUnits[Idx];
 			const FVector2D Offset = CurrentPositions[Idx] - Centroid;
 			const FVector2D NewPos(
-				FMath::Clamp(TargetWorldPos.X + Offset.X, BoardOrigin.X + 64.0, BoardOrigin.X + DemoWorldW - 64.0),
-				FMath::Clamp(TargetWorldPos.Y + Offset.Y, BoardOrigin.Y + 64.0, BoardOrigin.Y + DemoWorldH - 64.0));
+				FMath::Clamp(TargetWorldPos.X + Offset.X, BoardOrigin.X + 64.0, BoardOrigin.X + CombatWorldWidth - 64.0),
+				FMath::Clamp(TargetWorldPos.Y + Offset.Y, BoardOrigin.Y + 64.0, BoardOrigin.Y + CombatWorldHeight - 64.0));
 
 			Sub->UnregisterUnit(WorldHandle, Unit->NavHandle);
 			const FTcnDemoUnitStats& Stats = GetTeamStats(Unit->Team).GetStats(Unit->Archetype);
@@ -594,8 +594,8 @@ void FTcnDemoCombatRules::IssueGroupOrder(
 
 	FTcnGroupOrderParams GroupParams;
 	GroupParams.Units = MoveTemp(GroupHandles);
-	GroupParams.GoalX = FMath::Clamp(TargetWorldPos.X, BoardOrigin.X + 64.0, BoardOrigin.X + DemoWorldW - 64.0);
-	GroupParams.GoalY = FMath::Clamp(TargetWorldPos.Y, BoardOrigin.Y + 64.0, BoardOrigin.Y + DemoWorldH - 64.0);
+	GroupParams.GoalX = FMath::Clamp(TargetWorldPos.X, BoardOrigin.X + 64.0, BoardOrigin.X + CombatWorldWidth - 64.0);
+	GroupParams.GoalY = FMath::Clamp(TargetWorldPos.Y, BoardOrigin.Y + 64.0, BoardOrigin.Y + CombatWorldHeight - 64.0);
 	GroupParams.bPrewriteInitialVelocity = true;
 	Sub->IssueGroupOrder(WorldHandle, GroupParams);
 
@@ -967,8 +967,8 @@ bool FTcnDemoCombatRules::TryCastSkill(FTcnDemoUnitState& Unit, const FTcnUnitNa
 
 		const double NormalAngle = FMath::Atan2(TargetSnap.Y - SelfSnap.Y, TargetSnap.X - SelfSnap.X);
 		const double DistAhead = Unit.AttackRange * 0.5;
-		const double WallX = FMath::Clamp(SelfSnap.X + FMath::Cos(NormalAngle) * DistAhead, BoardOrigin.X + 96.0, BoardOrigin.X + DemoWorldW - 96.0);
-		const double WallY = FMath::Clamp(SelfSnap.Y + FMath::Sin(NormalAngle) * DistAhead, BoardOrigin.Y + 96.0, BoardOrigin.Y + DemoWorldH - 96.0);
+		const double WallX = FMath::Clamp(SelfSnap.X + FMath::Cos(NormalAngle) * DistAhead, BoardOrigin.X + 96.0, BoardOrigin.X + CombatWorldWidth - 96.0);
+		const double WallY = FMath::Clamp(SelfSnap.Y + FMath::Sin(NormalAngle) * DistAhead, BoardOrigin.Y + 96.0, BoardOrigin.Y + CombatWorldHeight - 96.0);
 
 		FTcnDynamicWallParams WallParams;
 		WallParams.CenterX = WallX;
