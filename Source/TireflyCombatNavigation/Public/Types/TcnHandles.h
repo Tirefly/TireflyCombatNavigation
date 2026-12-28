@@ -13,23 +13,31 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnNavWorldHandle
 {
 	GENERATED_BODY()
 
+	// 运行时身份参与值复制，不向蓝图公开可写槽位，也不写入资产。
+	UPROPERTY(Transient)
 	uint32 Index = MAX_uint32;
+	UPROPERTY(Transient)
 	uint32 Generation = 0u;
+
+	// 导航实例身份，区分不同 UE 世界内相同编号的导航场地。
+	UPROPERTY(Transient)
+	int64 Scope = 0;
 
 	FORCEINLINE bool IsValid() const
 	{
-		return Index != MAX_uint32 && Generation != 0u;
+		return Index != MAX_uint32 && Generation != 0u && Scope > 0;
 	}
 
 	FORCEINLINE void Reset()
 	{
 		Index = MAX_uint32;
 		Generation = 0u;
+		Scope = 0;
 	}
 
 	FORCEINLINE bool operator==(const FTcnNavWorldHandle& Other) const
 	{
-		return Index == Other.Index && Generation == Other.Generation;
+		return Index == Other.Index && Generation == Other.Generation && Scope == Other.Scope;
 	}
 
 	FORCEINLINE bool operator!=(const FTcnNavWorldHandle& Other) const
@@ -45,7 +53,8 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnNavWorldHandle
 
 FORCEINLINE uint32 GetTypeHash(const FTcnNavWorldHandle& Handle)
 {
-	return HashCombine(::GetTypeHash(Handle.Index), ::GetTypeHash(Handle.Generation));
+	const uint32 SlotHash = HashCombine(::GetTypeHash(Handle.Index), ::GetTypeHash(Handle.Generation));
+	return HashCombine(SlotHash, ::GetTypeHash(Handle.Scope));
 }
 
 #pragma endregion
@@ -58,23 +67,31 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnUnitHandle
 {
 	GENERATED_BODY()
 
+	// 运行时身份参与值复制，不向蓝图公开可写槽位，也不写入资产。
+	UPROPERTY(Transient)
 	uint32 Index = MAX_uint32;
+	UPROPERTY(Transient)
 	uint32 Generation = 0u;
+
+	// 所属模拟身份，区分不同导航场地和同一场地的不同轮次。
+	UPROPERTY(Transient)
+	int64 Scope = 0;
 
 	FORCEINLINE bool IsValid() const
 	{
-		return Index != MAX_uint32 && Generation != 0u;
+		return Index != MAX_uint32 && Generation != 0u && Scope > 0;
 	}
 
 	FORCEINLINE void Reset()
 	{
 		Index = MAX_uint32;
 		Generation = 0u;
+		Scope = 0;
 	}
 
 	FORCEINLINE bool operator==(const FTcnUnitHandle& Other) const
 	{
-		return Index == Other.Index && Generation == Other.Generation;
+		return Index == Other.Index && Generation == Other.Generation && Scope == Other.Scope;
 	}
 
 	FORCEINLINE bool operator!=(const FTcnUnitHandle& Other) const
@@ -90,7 +107,8 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnUnitHandle
 
 FORCEINLINE uint32 GetTypeHash(const FTcnUnitHandle& Handle)
 {
-	return HashCombine(::GetTypeHash(Handle.Index), ::GetTypeHash(Handle.Generation));
+	const uint32 SlotHash = HashCombine(::GetTypeHash(Handle.Index), ::GetTypeHash(Handle.Generation));
+	return HashCombine(SlotHash, ::GetTypeHash(Handle.Scope));
 }
 
 #pragma endregion
@@ -103,23 +121,31 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnDynamicWallHandle
 {
 	GENERATED_BODY()
 
+	// 运行时身份参与值复制，不向蓝图公开可写槽位，也不写入资产。
+	UPROPERTY(Transient)
 	uint32 Index = MAX_uint32;
+	UPROPERTY(Transient)
 	uint32 Generation = 0u;
+
+	// 所属模拟身份，区分不同导航场地和同一场地的不同轮次。
+	UPROPERTY(Transient)
+	int64 Scope = 0;
 
 	FORCEINLINE bool IsValid() const
 	{
-		return Index != MAX_uint32 && Generation != 0u;
+		return Index != MAX_uint32 && Generation != 0u && Scope > 0;
 	}
 
 	FORCEINLINE void Reset()
 	{
 		Index = MAX_uint32;
 		Generation = 0u;
+		Scope = 0;
 	}
 
 	FORCEINLINE bool operator==(const FTcnDynamicWallHandle& Other) const
 	{
-		return Index == Other.Index && Generation == Other.Generation;
+		return Index == Other.Index && Generation == Other.Generation && Scope == Other.Scope;
 	}
 
 	FORCEINLINE bool operator!=(const FTcnDynamicWallHandle& Other) const
@@ -135,7 +161,8 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnDynamicWallHandle
 
 FORCEINLINE uint32 GetTypeHash(const FTcnDynamicWallHandle& Handle)
 {
-	return HashCombine(::GetTypeHash(Handle.Index), ::GetTypeHash(Handle.Generation));
+	const uint32 SlotHash = HashCombine(::GetTypeHash(Handle.Index), ::GetTypeHash(Handle.Generation));
+	return HashCombine(SlotHash, ::GetTypeHash(Handle.Scope));
 }
 
 #pragma endregion

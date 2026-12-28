@@ -3,6 +3,7 @@
 #pragma once
 
 #include "CoreMinimal.h"
+#include "Types/TcnSpatialTypes.h"
 
 #pragma region StaticNavProviderInterface
 
@@ -14,6 +15,9 @@ class ITcnStaticNavProvider
 {
 public:
 	virtual ~ITcnStaticNavProvider() = default;
+
+	// 返回当前高度的真实来源，未声明来源的自定义提供者不能冒充已烘焙网格。
+	virtual ETcnGroundSource GetGroundSource() const { return ETcnGroundSource::GS_Invalid; }
 
 	/** 返回细栅格单元尺寸（世界单位） */
 	virtual double GetCellSize() const = 0;

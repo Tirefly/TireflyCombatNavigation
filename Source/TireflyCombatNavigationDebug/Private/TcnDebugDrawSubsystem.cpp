@@ -18,7 +18,7 @@ static TAutoConsoleVariable<int32> CVarTcnDebugEnable(
 static TAutoConsoleVariable<int32> CVarTcnDebugGrid(
 	TEXT("tcn.Debug.Grid"),
 	0,
-	TEXT("绘制 32cm 静态阻挡格与边界框（0=关闭，1=开启）。"),
+	TEXT("绘制静态阻挡格与实际边界框（0=关闭，1=开启）。"),
 	ECVF_Default);
 
 static TAutoConsoleVariable<int32> CVarTcnDebugFootprints(
@@ -88,7 +88,7 @@ void UTcnDebugDrawSubsystem::Tick(float DeltaTime)
 	{
 		if (const FTcnNavWorld* NavWorld = NavSubsystem->FindNavWorldNative(Handle))
 		{
-			DrawNavWorld(World, *NavWorld, NavSubsystem->GetWorldBoardOrigin(Handle));
+			DrawNavWorld(World, *NavWorld, NavSubsystem->GetBoardTransform(Handle));
 		}
 	}
 }
@@ -116,7 +116,7 @@ bool UTcnDebugDrawSubsystem::IsAnyDebugDrawEnabled()
 void UTcnDebugDrawSubsystem::DrawNavWorld(
 	UWorld* World,
 	const FTcnNavWorld& NavWorld,
-	const FVector& BoardOrigin) const
+	const FTcnBoardTransform& Board) const
 {
 #if ENABLE_DRAW_DEBUG
 	const FTcnPathMap& PathMap = NavWorld.GetPathMap();
@@ -124,7 +124,8 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 	const double CellSize = PathMap.GetCellSize();
 	const int32 GridW = PathMap.GetWidth();
 	const int32 GridH = PathMap.GetHeight();
-	const double BaseZ = BoardOrigin.Z + 8.0;
+	const double BaseZ = Board.Origin.Z;
+	const FQuat BoardRotation(FVector::UpVector, Board.YawRadians);
 
 	auto SampleZ = [Provider, BaseZ](double LocalX, double LocalY) -> double
 	{
@@ -134,13 +135,28 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 	// 1. 棋盘外框与静态阻挡格
 	if (CVarTcnDebugGrid.GetValueOnGameThread() != 0)
 	{
-		const double WorldW = static_cast<double>(GridW) * CellSize;
-		const double WorldH = static_cast<double>(GridH) * CellSize;
-		const FVector Center(BoardOrigin.X + WorldW * 0.5, BoardOrigin.Y + WorldH * 0.5, BaseZ);
-		const FVector Extent(WorldW * 0.5, WorldH * 0.5, 4.0);
-		DrawDebugBox(World, Center, Extent, FColor(120, 140, 160), false, -1.0f, 0, 2.0f);
+		// 分段贴合地面高度，最后一格只绘制实际存在的部分。
+		auto DrawEdge = [World, &Board, &SampleZ](FVector2D Start, FVector2D End)
+		{
+			const FVector A = Board.AtHeight(Start, SampleZ(Start.X, Start.Y));
+			const FVector B = Board.AtHeight(End, SampleZ(End.X, End.Y));
+			DrawDebugLine(World, A, B, FColor(120, 140, 160), false, -1.0f, 0, 2.0f);
+		};
+		const double WorldW = PathMap.GetWorldWidth();
+		const double WorldH = PathMap.GetWorldHeight();
+		for (int32 X = 0; X < GridW; ++X)
+		{
+			const double Right = FMath::Min(WorldW, (X + 1) * CellSize);
+			DrawEdge(FVector2D(X * CellSize, 0.0), FVector2D(Right, 0.0));
+			DrawEdge(FVector2D(X * CellSize, WorldH), FVector2D(Right, WorldH));
+		}
+		for (int32 Y = 0; Y < GridH; ++Y)
+		{
+			const double Top = FMath::Min(WorldH, (Y + 1) * CellSize);
+			DrawEdge(FVector2D(0.0, Y * CellSize), FVector2D(0.0, Top));
+			DrawEdge(FVector2D(WorldW, Y * CellSize), FVector2D(WorldW, Top));
+		}
 
-		const FVector CellExtent(CellSize * 0.45, CellSize * 0.45, 4.0);
 		for (int32 Y = 0; Y < GridH; ++Y)
 		{
 			for (int32 X = 0; X < GridW; ++X)
@@ -149,12 +165,14 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 				{
 					continue;
 				}
-				const double Lx = (static_cast<double>(X) + 0.5) * CellSize;
-				const double Ly = (static_cast<double>(Y) + 0.5) * CellSize;
+				const double Lx = PathMap.GridToWorldX(X);
+				const double Ly = PathMap.GridToWorldY(Y);
+				const FVector CellExtent((Lx - X * CellSize) * 0.9, (Ly - Y * CellSize) * 0.9, 4.0);
 				DrawDebugBox(
 					World,
-					FVector(BoardOrigin.X + Lx, BoardOrigin.Y + Ly, SampleZ(Lx, Ly)),
+					Board.AtHeight(FVector2D(Lx, Ly), SampleZ(Lx, Ly)),
 					CellExtent,
+					BoardRotation,
 					FColor(210, 60, 60),
 					false,
 					-1.0f,
@@ -173,7 +191,6 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 		const int32 Ph = PathMap.GetPyramidHeight(Level);
 		const TArray<uint8>& Layer = PathMap.GetPyramidLayer(Level);
 		const double Scale = static_cast<double>(1 << (Level + 1)) * CellSize;
-		const FVector Extent(Scale * 0.48, Scale * 0.48, 3.0);
 		for (int32 Y = 0; Y < Ph; ++Y)
 		{
 			for (int32 X = 0; X < Pw; ++X)
@@ -182,12 +199,14 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 				{
 					continue;
 				}
-				const double Lx = (static_cast<double>(X) + 0.5) * Scale;
-				const double Ly = (static_cast<double>(Y) + 0.5) * Scale;
+				const double Lx = TcnConstants::GridCenter(X, Scale, PathMap.GetWorldWidth());
+				const double Ly = TcnConstants::GridCenter(Y, Scale, PathMap.GetWorldHeight());
+				const FVector Extent((Lx - X * Scale) * 0.96, (Ly - Y * Scale) * 0.96, 3.0);
 				DrawDebugBox(
 					World,
-					FVector(BoardOrigin.X + Lx, BoardOrigin.Y + Ly, BaseZ + 12.0),
+					Board.AtHeight(FVector2D(Lx, Ly), SampleZ(Lx, Ly) + 12.0),
 					Extent,
+					BoardRotation,
 					FColor(180, 120, 255),
 					false,
 					-1.0f,
@@ -206,11 +225,10 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 			{
 				continue;
 			}
-			const FVector Center(
-				BoardOrigin.X + Wall.CenterX,
-				BoardOrigin.Y + Wall.CenterY,
+			const FVector Center = Board.AtHeight(
+				FVector2D(Wall.CenterX, Wall.CenterY),
 				SampleZ(Wall.CenterX, Wall.CenterY) + 24.0);
-			const double YawRad = FMath::Atan2(Wall.TangentY, Wall.TangentX);
+			const double YawRad = FMath::Atan2(Wall.TangentY, Wall.TangentX) + Board.YawRadians;
 			const FQuat Rot = FQuat(FVector::UpVector, YawRad);
 			const FVector Extent(Wall.Length * 0.5, Wall.Thickness * 0.5, 24.0);
 			DrawDebugBox(World, Center, Extent, Rot, FColor(255, 140, 40), false, -1.0f, 0, 2.5f);
@@ -231,7 +249,7 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 			continue;
 		}
 
-		const FVector UnitPos(BoardOrigin.X + Unit.X, BoardOrigin.Y + Unit.Y, Unit.Z + 10.0);
+		const FVector UnitPos = Board.AtHeight(FVector2D(Unit.X, Unit.Y), Unit.Z + 10.0);
 
 		// 4. 单位碰撞圆与占位网格框
 		if (bDrawFootprints)
@@ -260,7 +278,7 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 				FVector Prev = UnitPos + FVector(0.0, 0.0, 6.0);
 				for (const FTcnWaypoint2D& Wp : Unit.MacroPath)
 				{
-					const FVector Next(BoardOrigin.X + Wp.X, BoardOrigin.Y + Wp.Y, SampleZ(Wp.X, Wp.Y) + 6.0);
+					const FVector Next = Board.AtHeight(FVector2D(Wp.X, Wp.Y), SampleZ(Wp.X, Wp.Y) + 6.0);
 					DrawDebugLine(World, Prev, Next, FColor(70, 140, 255), false, -1.0f, 0, 1.5f);
 					Prev = Next;
 				}
@@ -270,7 +288,7 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 				FVector Prev = UnitPos + FVector(0.0, 0.0, 12.0);
 				for (const FTcnWaypoint2D& Wp : Unit.LocalPath)
 				{
-					const FVector Next(BoardOrigin.X + Wp.X, BoardOrigin.Y + Wp.Y, SampleZ(Wp.X, Wp.Y) + 12.0);
+					const FVector Next = Board.AtHeight(FVector2D(Wp.X, Wp.Y), SampleZ(Wp.X, Wp.Y) + 12.0);
 					DrawDebugLine(World, Prev, Next, FColor(0, 240, 230), false, -1.0f, 0, 2.5f);
 					Prev = Next;
 				}
@@ -280,11 +298,11 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 		// 6. 速度与分离向量
 		if (bDrawVel)
 		{
-			const FVector VelEnd = UnitPos + FVector(Unit.Vx * 0.25, Unit.Vy * 0.25, 0.0);
+			const FVector VelEnd = UnitPos + FVector(Board.ToWorldVector(FVector2D(Unit.Vx, Unit.Vy)) * 0.25, 0.0);
 			DrawDebugDirectionalArrow(World, UnitPos, VelEnd, 18.0f, FColor(255, 255, 80), false, -1.0f, 0, 2.0f);
 			if (FMath::Abs(Unit.SepX) + FMath::Abs(Unit.SepY) > 1.0)
 			{
-				const FVector SepEnd = UnitPos + FVector(Unit.SepX * 0.25, Unit.SepY * 0.25, 0.0);
+				const FVector SepEnd = UnitPos + FVector(Board.ToWorldVector(FVector2D(Unit.SepX, Unit.SepY)) * 0.25, 0.0);
 				DrawDebugDirectionalArrow(World, UnitPos, SepEnd, 14.0f, FColor(255, 80, 180), false, -1.0f, 0, 1.5f);
 			}
 		}
@@ -313,9 +331,8 @@ void UTcnDebugDrawSubsystem::DrawNavWorld(
 		// 8. 强制位移落点预约与抛物线
 		if (bDrawForced && Unit.ForcedMotion.bActive)
 		{
-			const FVector EndPos(
-				BoardOrigin.X + Unit.ForcedMotion.EndX,
-				BoardOrigin.Y + Unit.ForcedMotion.EndY,
+			const FVector EndPos = Board.AtHeight(
+				FVector2D(Unit.ForcedMotion.EndX, Unit.ForcedMotion.EndY),
 				SampleZ(Unit.ForcedMotion.EndX, Unit.ForcedMotion.EndY));
 			DrawDebugLine(World, UnitPos, EndPos, FColor(255, 110, 240), false, -1.0f, 0, 2.5f);
 			DrawDebugCircle(

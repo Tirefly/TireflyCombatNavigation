@@ -34,6 +34,8 @@ public:
 	void SetStaticBlockedCell(int32 CellX, int32 CellY, bool bBlocked);
 
 	//~ Begin ITcnStaticNavProvider Interface
+	// 返回显式选用的平面来源。
+	virtual ETcnGroundSource GetGroundSource() const override { return ETcnGroundSource::GS_Plane; }
 	virtual double GetCellSize() const override;
 	virtual int32 GetGridWidth() const override;
 	virtual int32 GetGridHeight() const override;

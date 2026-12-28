@@ -9,16 +9,25 @@
         "TcnNavTuningDataAsset"
       ],
       "Structs": [
+        "TcnCellInfo",
         "TcnDynamicWallHandle",
         "TcnDynamicWallParams",
         "TcnForcedMotionRequest",
         "TcnGridCoord",
         "TcnGroupOrderParams",
+        "TcnLandingHandle",
+        "TcnLandingQuery",
+        "TcnLandingResult",
+        "TcnNavResetResult",
         "TcnNavTuningParams",
         "TcnNavWorldHandle",
+        "TcnNavWorldState",
+        "TcnPathInfo",
         "TcnRect2D",
         "TcnRetargetRequest",
         "TcnRetargetResult",
+        "TcnStaticObstacleHandle",
+        "TcnStaticObstacleParams",
         "TcnUnitDynamicStats",
         "TcnUnitHandle",
         "TcnUnitInterpolatedPose",
@@ -30,7 +39,11 @@
       ],
       "Enums": [
         "ETcnForcedMotionKind",
+        "ETcnGroundSource",
+        "ETcnLandingMode",
+        "ETcnLandingReason",
         "ETcnOrderType",
+        "ETcnRegistrationResult",
         "ETcnRetargetStage"
       ],
       "Delegates": [

@@ -1,6 +1,7 @@
 // Copyright Tirefly. All Rights Reserved.
 
 #include "Core/TcnPathMap.h"
+#include "Core/TcnRuntimeScope.h"
 
 static constexpr uint8 TcnStaticTerrainBlocked = 0x01u;
 
@@ -9,9 +10,32 @@ FTcnPathMap::FTcnPathMap()
 	Reset(TcnConstants::DefaultGridWidth, TcnConstants::DefaultGridHeight, TcnConstants::DefaultCellSize);
 }
 
-void FTcnPathMap::InitializeFromProvider(const ITcnStaticNavProvider& Provider)
+bool FTcnPathMap::HasValidCoverage(
+	FIntPoint GridSize,
+	double InCellSize,
+	FVector2D Extent)
 {
-	Reset(Provider.GetGridWidth(), Provider.GetGridHeight(), Provider.GetCellSize());
+	if (GridSize.X <= 0 || GridSize.Y <= 0 || GridSize.X > MAX_int32 / GridSize.Y ||
+		!FMath::IsFinite(InCellSize) || InCellSize <= 0.0 || Extent.ContainsNaN())
+	{
+		return false;
+	}
+	const double FullWidth = GridSize.X * InCellSize;
+	const double FullHeight = GridSize.Y * InCellSize;
+	if (!FMath::IsFinite(FullWidth) || !FMath::IsFinite(FullHeight))
+	{
+		return false;
+	}
+	return Extent.IsZero() ||
+		(Extent.X > (GridSize.X - 1) * InCellSize && Extent.Y > (GridSize.Y - 1) * InCellSize &&
+			Extent.X <= FullWidth + UE_DOUBLE_SMALL_NUMBER && Extent.Y <= FullHeight + UE_DOUBLE_SMALL_NUMBER);
+}
+
+void FTcnPathMap::InitializeFromProvider(
+	const ITcnStaticNavProvider& Provider,
+	FVector2D InPhysicalSize)
+{
+	Reset(Provider.GetGridWidth(), Provider.GetGridHeight(), Provider.GetCellSize(), InPhysicalSize);
 
 	TArray<uint8> InitialMask;
 	Provider.FillInitialStaticBlockedMask(InitialMask);
@@ -30,16 +54,32 @@ void FTcnPathMap::InitializeFromProvider(const ITcnStaticNavProvider& Provider)
 	RebuildPyramid();
 }
 
-void FTcnPathMap::Reset(int32 InWidth, int32 InHeight, double InCellSize)
+void FTcnPathMap::Reset(
+	int32 InWidth,
+	int32 InHeight,
+	double InCellSize,
+	FVector2D InPhysicalSize)
 {
-	Width = FMath::Max(1, InWidth);
-	Height = FMath::Max(1, InHeight);
+	// 原生 Reset 无返回值，错误配置置为空场，禁止把界外实体登记到被裁剪的末格。
+	const bool bValid = HasValidCoverage(FIntPoint(InWidth, InHeight), InCellSize, InPhysicalSize);
+	Width = bValid ? InWidth : 1;
+	Height = bValid ? InHeight : 1;
 	Size = Width * Height;
-	CellSize = (InCellSize > 0.0) ? InCellSize : TcnConstants::DefaultCellSize;
+	CellSize = bValid ? InCellSize : TcnConstants::DefaultCellSize;
+	PhysicalSize = FVector2D::ZeroVector;
+	if (bValid)
+	{
+		PhysicalSize = InPhysicalSize.IsZero() ? FVector2D(Width * CellSize, Height * CellSize) : InPhysicalSize;
+	}
 
 	StaticMask.Init(0u, Size);
 	BaseStaticTerrainMask.Init(0u, Size);
 	StaticRefCount.Init(0u, Size);
+	SimulationId = TcnRuntimeScope::Allocate();
+	StaticObstacleRefCount.Init(0u, Size);
+	LandingCellCounts.Reset();
+	StaticObstacles.Reset();
+	FreeStaticObstacleIndices.Reset();
 	StaticBlockedCellCount = 0;
 
 	Cells.SetNum(Size);
@@ -69,6 +109,38 @@ void FTcnPathMap::Reset(int32 InWidth, int32 InHeight, double InCellSize)
 	}
 }
 
+void FTcnPathMap::ResetDynamicState()
+{
+	// 动态墙仍须按原覆盖引用撤销，不能把重叠的地形与静态矩形一起清掉。
+	ClearDynamicWalls();
+	DynamicWalls.Reset();
+	FreeWallIndices.Reset();
+	LandingCellCounts.Reset();
+	QueryStamp = 1u;
+
+	// 允许原生调用方单独插入静态占位，只回收非静态池槽。
+	bool bHasStatic = false;
+	for (int32 Index = 0; Index < Footprints.Num(); ++Index)
+	{
+		FTcnFootprint& Footprint = Footprints[Index];
+		if (Footprint.bEnabled && Footprint.bIsStatic)
+		{
+			bHasStatic = true;
+			Footprint.VisitStamp = 0u;
+		}
+		else if (Footprint.bEnabled)
+		{
+			ReleaseFootprint(Index);
+		}
+	}
+	if (!bHasStatic)
+	{
+		Footprints.Reset();
+		FreeFootprintIds.Reset();
+	}
+	SimulationId = TcnRuntimeScope::Allocate();
+}
+
 FTcnGridRect FTcnPathMap::ComputeUnitRect(double WorldX, double WorldY, double CollisionRadius) const
 {
 	const int32 Tier = TcnConstants::GetCollisionTier(CollisionRadius, CellSize);
@@ -83,17 +155,17 @@ FTcnGridRect FTcnPathMap::ComputeUnitRect(double WorldX, double WorldY, double C
 	if (Tier == 1)
 	{
 		const double HalfExtent = CollisionRadius * 0.45;
-		const int32 MinX = FMath::Max(0, FMath::FloorToInt((WorldX - HalfExtent) / CellSize));
-		const int32 MinY = FMath::Max(0, FMath::FloorToInt((WorldY - HalfExtent) / CellSize));
-		const int32 MaxX = FMath::Min(Width - 1, FMath::FloorToInt((WorldX + HalfExtent) / CellSize));
-		const int32 MaxY = FMath::Min(Height - 1, FMath::FloorToInt((WorldY + HalfExtent) / CellSize));
+		const int32 MinX = FMath::Max(0, TcnConstants::FloorGridCoordinate((WorldX - HalfExtent) / CellSize));
+		const int32 MinY = FMath::Max(0, TcnConstants::FloorGridCoordinate((WorldY - HalfExtent) / CellSize));
+		const int32 MaxX = FMath::Min(Width - 1, TcnConstants::FloorGridCoordinate((WorldX + HalfExtent) / CellSize));
+		const int32 MaxY = FMath::Min(Height - 1, TcnConstants::FloorGridCoordinate((WorldY + HalfExtent) / CellSize));
 		return { MinX, MinY, MaxX, MaxY };
 	}
 
 	if (Tier == 2)
 	{
-		const int32 BaseX = FMath::FloorToInt(WorldX / CellSize - 0.5);
-		const int32 BaseY = FMath::FloorToInt(WorldY / CellSize - 0.5);
+		const int32 BaseX = TcnConstants::FloorGridCoordinate(WorldX / CellSize - 0.5);
+		const int32 BaseY = TcnConstants::FloorGridCoordinate(WorldY / CellSize - 0.5);
 		return {
 			FMath::Max(0, BaseX),
 			FMath::Max(0, BaseY),
@@ -263,6 +335,10 @@ void FTcnPathMap::DecrementIgnoreCount(int32 FootprintId)
 
 void FTcnPathMap::AddStaticObstacleRect(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY)
 {
+	if (MaxX < 0 || MaxY < 0 || MinX >= Width || MinY >= Height)
+	{
+		return;
+	}
 	const int32 ClampedMinX = FMath::Clamp(MinX, 0, Width - 1);
 	const int32 ClampedMinY = FMath::Clamp(MinY, 0, Height - 1);
 	const int32 ClampedMaxX = FMath::Clamp(MaxX, 0, Width - 1);
@@ -278,12 +354,20 @@ void FTcnPathMap::AddStaticObstacleRect(int32 MinX, int32 MinY, int32 MaxX, int3
 		for (int32 X = ClampedMinX; X <= ClampedMaxX; ++X)
 		{
 			const int32 Idx = Row + X;
-			if (StaticRefCount[Idx] == 0u)
+			if (!CanAddBlocker(Idx))
 			{
-				++StaticBlockedCellCount;
+				return;
 			}
-			++StaticRefCount[Idx];
-			StaticMask[Idx] = TcnStaticTerrainBlocked;
+		}
+	}
+
+	for (int32 Y = ClampedMinY; Y <= ClampedMaxY; ++Y)
+	{
+		for (int32 X = ClampedMinX; X <= ClampedMaxX; ++X)
+		{
+			const int32 Idx = Y * Width + X;
+			++StaticObstacleRefCount[Idx];
+			ChangeBlockerCount(Idx, true);
 		}
 	}
 
@@ -320,24 +404,7 @@ void FTcnPathMap::SyncStaticTerrainRect(
 			}
 
 			BaseStaticTerrainMask[Idx] = NewBlocked;
-			if (NewBlocked != 0u)
-			{
-				if (StaticRefCount[Idx] == 0u)
-				{
-					++StaticBlockedCellCount;
-				}
-				++StaticRefCount[Idx];
-				StaticMask[Idx] = TcnStaticTerrainBlocked;
-			}
-			else if (StaticRefCount[Idx] > 0u)
-			{
-				--StaticRefCount[Idx];
-				if (StaticRefCount[Idx] == 0u)
-				{
-					StaticMask[Idx] = 0u;
-					--StaticBlockedCellCount;
-				}
-			}
+			ChangeBlockerCount(Idx, NewBlocked != 0u);
 		}
 	}
 
@@ -395,12 +462,10 @@ FTcnDynamicWallHandle FTcnPathMap::AddDynamicWall(const FTcnDynamicWallParams& P
 			if (FMath::Abs(ProjN) <= PadT && FMath::Abs(ProjT) <= PadL)
 			{
 				const int32 Idx = Gy * Width + Gx;
-				if (StaticRefCount[Idx] == 0u)
+				if (!CanAddBlocker(Idx))
 				{
-					++StaticBlockedCellCount;
+					return FTcnDynamicWallHandle::Invalid();
 				}
-				++StaticRefCount[Idx];
-				StaticMask[Idx] = TcnStaticTerrainBlocked;
 				CoveredCells.Add(Idx);
 				ActualMinX = FMath::Min(ActualMinX, Gx);
 				ActualMaxX = FMath::Max(ActualMaxX, Gx);
@@ -413,6 +478,10 @@ FTcnDynamicWallHandle FTcnPathMap::AddDynamicWall(const FTcnDynamicWallParams& P
 	if (CoveredCells.Num() == 0)
 	{
 		return FTcnDynamicWallHandle::Invalid();
+	}
+	for (int32 CellIndex : CoveredCells)
+	{
+		ChangeBlockerCount(CellIndex, true);
 	}
 
 	uint32 SlotIndex = 0u;
@@ -453,12 +522,12 @@ FTcnDynamicWallHandle FTcnPathMap::AddDynamicWall(const FTcnDynamicWallParams& P
 	++ActiveDynamicWallCount;
 	StampPyramidRect(Wall.MinX, Wall.MinY, Wall.MaxX, Wall.MaxY);
 
-	return FTcnDynamicWallHandle{ SlotIndex, Wall.Generation };
+	return FTcnDynamicWallHandle{ SlotIndex, Wall.Generation, SimulationId };
 }
 
 bool FTcnPathMap::RemoveDynamicWall(FTcnDynamicWallHandle Handle)
 {
-	if (!Handle.IsValid() || !DynamicWalls.IsValidIndex(static_cast<int32>(Handle.Index)))
+	if (!Handle.IsValid() || Handle.Scope != SimulationId || !DynamicWalls.IsValidIndex(static_cast<int32>(Handle.Index)))
 	{
 		return false;
 	}
@@ -471,15 +540,7 @@ bool FTcnPathMap::RemoveDynamicWall(FTcnDynamicWallHandle Handle)
 
 	for (int32 CellIdx : Wall.CoveredCells)
 	{
-		if (StaticRefCount[CellIdx] > 0u)
-		{
-			--StaticRefCount[CellIdx];
-			if (StaticRefCount[CellIdx] == 0u)
-			{
-				StaticMask[CellIdx] = 0u;
-				--StaticBlockedCellCount;
-			}
-		}
+		ChangeBlockerCount(CellIdx, false);
 	}
 
 	const int32 MinX = Wall.MinX;
@@ -489,7 +550,10 @@ bool FTcnPathMap::RemoveDynamicWall(FTcnDynamicWallHandle Handle)
 
 	Wall.bActive = false;
 	Wall.CoveredCells.Reset();
-	FreeWallIndices.Add(Handle.Index);
+	if (Wall.Generation != MAX_uint32)
+	{
+		FreeWallIndices.Add(Handle.Index);
+	}
 	--ActiveDynamicWallCount;
 
 	StampPyramidRect(MinX, MinY, MaxX, MaxY);
@@ -502,14 +566,14 @@ void FTcnPathMap::ClearDynamicWalls()
 	{
 		if (DynamicWalls[Index].bActive)
 		{
-			RemoveDynamicWall(FTcnDynamicWallHandle{ static_cast<uint32>(Index), DynamicWalls[Index].Generation });
+			RemoveDynamicWall(FTcnDynamicWallHandle{ static_cast<uint32>(Index), DynamicWalls[Index].Generation, SimulationId });
 		}
 	}
 }
 
 const FTcnDynamicWallRecord* FTcnPathMap::GetDynamicWall(FTcnDynamicWallHandle Handle) const
 {
-	if (!Handle.IsValid() || !DynamicWalls.IsValidIndex(static_cast<int32>(Handle.Index)))
+	if (!Handle.IsValid() || Handle.Scope != SimulationId || !DynamicWalls.IsValidIndex(static_cast<int32>(Handle.Index)))
 	{
 		return nullptr;
 	}
@@ -519,7 +583,7 @@ const FTcnDynamicWallRecord* FTcnPathMap::GetDynamicWall(FTcnDynamicWallHandle H
 
 FTcnDynamicWallRecord* FTcnPathMap::GetDynamicWallMutable(FTcnDynamicWallHandle Handle)
 {
-	if (!Handle.IsValid() || !DynamicWalls.IsValidIndex(static_cast<int32>(Handle.Index)))
+	if (!Handle.IsValid() || Handle.Scope != SimulationId || !DynamicWalls.IsValidIndex(static_cast<int32>(Handle.Index)))
 	{
 		return nullptr;
 	}
@@ -560,7 +624,7 @@ bool FTcnPathMap::IsCellDynamicBlocked(int32 GridX, int32 GridY) const
 	}
 
 	const int32 Idx = GridY * Width + GridX;
-	if (StaticMask[Idx] != 0u)
+	if (StaticMask[Idx] != 0u || (!LandingCellCounts.IsEmpty() && LandingCellCounts[Idx] > 0))
 	{
 		return true;
 	}
@@ -641,7 +705,7 @@ void FTcnPathMap::SweepCollectBlockers(
 			}
 
 			const int32 Idx = Row + X;
-			if (StaticMask[Idx] != 0u)
+			if (StaticMask[Idx] != 0u || (!LandingCellCounts.IsEmpty() && LandingCellCounts[Idx] > 0))
 			{
 				bOutStaticBlocked = true;
 			}

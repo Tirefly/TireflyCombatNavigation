@@ -8,6 +8,7 @@
 #include "TcnDebugDrawSubsystem.generated.h"
 
 class FTcnNavWorld;
+struct FTcnBoardTransform;
 
 #pragma region DebugDrawSubsystem
 
@@ -33,10 +34,15 @@ public:
 	static bool IsAnyDebugDrawEnabled();
 
 private:
+	/**
+	 * @param World 调试绘制所在世界
+	 * @param NavWorld 只读内核
+	 * @param Board 地面采样使用的同一场地变换
+	 */
 	void DrawNavWorld(
 		UWorld* World,
 		const FTcnNavWorld& NavWorld,
-		const FVector& BoardOrigin) const;
+		const FTcnBoardTransform& Board) const;
 };
 
 #pragma endregion

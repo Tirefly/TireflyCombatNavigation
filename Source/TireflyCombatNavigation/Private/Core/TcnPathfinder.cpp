@@ -295,9 +295,10 @@ void FTcnPathfinder::FindMacroPath(
 	{
 		const int32 Cx = CurIdx % W;
 		const int32 Cy = CurIdx / W;
+		// 奇数格或非整除外框的末个宏观格按实际面积取中点。
 		OutWaypoints.Add(FTcnWaypoint2D{
-			static_cast<double>(Cx * 2 + 1) * CellSize,
-			static_cast<double>(Cy * 2 + 1) * CellSize,
+			TcnConstants::GridCenter(Cx, CellSize * 2.0, PathMap->GetWorldWidth()),
+			TcnConstants::GridCenter(Cy, CellSize * 2.0, PathMap->GetWorldHeight()),
 			INDEX_NONE
 		});
 		CurIdx = MacroParent[CurIdx];
@@ -390,7 +391,7 @@ FTcnLocalPathResult FTcnPathfinder::FindLocalPath(const FTcnLocalPathQuery& Quer
 	int32 Expanded = 0;
 	bool bReached = false;
 
-	const int32 EffTier = (Tier >= 2) ? 1 : Tier;
+	const int32 EffTier = (Tier >= 2 && !Query.bCheckFullFootprint) ? 1 : Tier;
 	const int32 Budget = FMath::Max(1, Query.Budget);
 	const double RetreatDotThresh = Query.Tuning.RetreatDotThreshold;
 

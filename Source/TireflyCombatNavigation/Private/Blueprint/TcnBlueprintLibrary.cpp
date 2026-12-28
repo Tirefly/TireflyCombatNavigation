@@ -33,6 +33,30 @@ bool UTcnBlueprintLibrary::EqualEqual_DynamicWallHandle(FTcnDynamicWallHandle A,
 	return A == B;
 }
 
+bool UTcnBlueprintLibrary::IsStaticObstacleHandleValid(FTcnStaticObstacleHandle Handle)
+{
+	return Handle.IsValid();
+}
+
+bool UTcnBlueprintLibrary::IsLandingHandleValid(FTcnLandingHandle Handle)
+{
+	return Handle.IsValid();
+}
+
+bool UTcnBlueprintLibrary::EqualEqual_LandingHandle(
+	FTcnLandingHandle A,
+	FTcnLandingHandle B)
+{
+	return A == B;
+}
+
+bool UTcnBlueprintLibrary::EqualEqual_StaticObstacleHandle(
+	FTcnStaticObstacleHandle A,
+	FTcnStaticObstacleHandle B)
+{
+	return A == B;
+}
+
 double UTcnBlueprintLibrary::ComputeEdgeDistance2D(FVector LocationA, double RadiusA, FVector LocationB, double RadiusB)
 {
 	const double CenterDist = FVector::Dist2D(LocationA, LocationB);

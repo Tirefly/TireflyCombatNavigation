@@ -3,6 +3,7 @@
 #include "Subsystem/TcnNavSubsystem.h"
 
 #include "Engine/World.h"
+#include "Core/TcnRuntimeScope.h"
 #include "StaticProvider/TcnGridNavProvider.h"
 #include "StaticProvider/TcnRecastNavProvider.h"
 #include "TcnLogChannel.h"
@@ -38,27 +39,44 @@ void UTcnNavSubsystem::Tick(float DeltaTime)
 	// 单帧 DeltaTime 上限 0.1s（最多追赶 3~4 个 30Hz 逻辑帧），防止卡顿雪崩
 	const double ClampedDt = FMath::Clamp(static_cast<double>(DeltaTime), 0.0, 0.1);
 
+	// 广播中可以重置、销毁或创建导航世界。只推进本帧开始时已存在的模拟。
+	struct FTickEntry
+	{
+		FTcnNavWorldHandle World;
+		int64 Simulation;
+	};
+	TArray<FTickEntry, TInlineAllocator<4>> Entries;
 	for (int32 Index = 0; Index < ManagedWorlds.Num(); ++Index)
 	{
-		FManagedNavWorld& Managed = ManagedWorlds[Index];
+		FManagedNavWorld& Managed = *ManagedWorlds[Index];
 		if (!Managed.bActive || !Managed.bAutoTick)
 		{
 			continue;
 		}
 
-		FTcnNavWorldHandle WorldHandle;
-		WorldHandle.Index = static_cast<uint32>(Index);
-		WorldHandle.Generation = Managed.Generation;
-
-		Managed.FixedAccumulator += ClampedDt;
-		int32 StepsThisTick = 0;
+		const FTcnNavWorldHandle Handle{ static_cast<uint32>(Index), Managed.Generation, Managed.Scope };
+		Entries.Add(FTickEntry{ Handle, Managed.KernelWorld.GetSimulationId() });
+	}
+	for (const FTickEntry& Entry : Entries)
+	{
 		constexpr int32 MaxStepsPerTick = 4;
-
-		while (Managed.FixedAccumulator >= TcnConstants::LogicDt && StepsThisTick < MaxStepsPerTick)
+		for (int32 Step = 0; Step < MaxStepsPerTick; ++Step)
 		{
-			Managed.FixedAccumulator -= TcnConstants::LogicDt;
-			StepManagedWorldOnce(WorldHandle, Managed);
-			++StepsThisTick;
+			FManagedNavWorld* Current = FindManagedWorld(Entry.World);
+			if (!Current || !Current->bAutoTick || Current->KernelWorld.GetSimulationId() != Entry.Simulation)
+			{
+				break;
+			}
+			if (Step == 0)
+			{
+				Current->FixedAccumulator += ClampedDt;
+			}
+			if (Current->FixedAccumulator < TcnConstants::LogicDt)
+			{
+				break;
+			}
+			Current->FixedAccumulator -= TcnConstants::LogicDt;
+			StepManagedWorldOnce(Entry.World, *Current);
 		}
 	}
 }
@@ -80,6 +98,19 @@ bool UTcnNavSubsystem::IsTickable() const
 
 FTcnNavWorldHandle UTcnNavSubsystem::CreateNavWorld(const FTcnWorldInitParams& InitParams)
 {
+	const FTcnWorldConfig& Config = InitParams.Config;
+	// 未指定物理尺寸的旧调用沿用原有下限，显式尺寸不能被悄然扩大。
+	const bool bUseGridExtent = Config.PhysicalSize.IsZero();
+	const int32 GridW = bUseGridExtent ? FMath::Max(4, Config.GridWidth) : Config.GridWidth;
+	const int32 GridH = bUseGridExtent ? FMath::Max(4, Config.GridHeight) : Config.GridHeight;
+	const double CellSize = bUseGridExtent ? FMath::Max(1.0, Config.CellSize) : Config.CellSize;
+	if (InitParams.BoardOrigin.ContainsNaN() || !FMath::IsFinite(InitParams.BoardYawDegrees) ||
+		!FMath::IsFinite(Config.CellSize) || CellSize < 1.0 ||
+		!FTcnPathMap::HasValidCoverage(FIntPoint(GridW, GridH), CellSize, Config.PhysicalSize))
+	{
+		return FTcnNavWorldHandle::Invalid();
+	}
+
 	uint32 SlotIndex = 0u;
 	if (FreeWorldIndices.Num() > 0)
 	{
@@ -87,21 +118,18 @@ FTcnNavWorldHandle UTcnNavSubsystem::CreateNavWorld(const FTcnWorldInitParams& I
 	}
 	else
 	{
-		SlotIndex = static_cast<uint32>(ManagedWorlds.AddDefaulted());
+		SlotIndex = static_cast<uint32>(ManagedWorlds.Add(MakeUnique<FManagedNavWorld>()));
 	}
 
-	FManagedNavWorld& Managed = ManagedWorlds[SlotIndex];
+	FManagedNavWorld& Managed = *ManagedWorlds[SlotIndex];
 	const uint32 PrevGen = Managed.Generation;
 	Managed = FManagedNavWorld{};
 	Managed.Generation = (PrevGen == 0u || PrevGen == MAX_uint32) ? 1u : (PrevGen + 1u);
+	Managed.Scope = TcnRuntimeScope::Allocate();
 	Managed.bActive = true;
 	Managed.bAutoTick = true;
-	Managed.BoardOrigin = InitParams.BoardOrigin;
+	Managed.Board = FTcnBoardTransform(InitParams.BoardOrigin, InitParams.BoardYawDegrees);
 	Managed.FixedAccumulator = 0.0;
-
-	const int32 GridW = FMath::Max(4, InitParams.Config.GridWidth);
-	const int32 GridH = FMath::Max(4, InitParams.Config.GridHeight);
-	const double CellSize = FMath::Max(1.0, InitParams.Config.CellSize);
 
 	if (InitParams.bUseRecastNavMesh)
 	{
@@ -112,7 +140,9 @@ FTcnNavWorldHandle UTcnNavSubsystem::CreateNavWorld(const FTcnWorldInitParams& I
 			GridH,
 			CellSize,
 			InitParams.BoardOrigin,
-			InitParams.RecastQueryExtent);
+			InitParams.RecastQueryExtent,
+			InitParams.BoardYawDegrees,
+			Config.PhysicalSize);
 		Managed.StaticProvider = MoveTemp(RecastProvider);
 	}
 	else
@@ -137,6 +167,7 @@ FTcnNavWorldHandle UTcnNavSubsystem::CreateNavWorld(const FTcnWorldInitParams& I
 	FTcnNavWorldHandle OutHandle;
 	OutHandle.Index = SlotIndex;
 	OutHandle.Generation = Managed.Generation;
+	OutHandle.Scope = Managed.Scope;
 	return OutHandle;
 }
 
@@ -171,6 +202,7 @@ void UTcnNavSubsystem::ResetNavWorld(FTcnNavWorldHandle WorldHandle)
 	Managed->KernelWorld.ResetSimulation();
 	Managed->PrevPoses.Reset();
 	Managed->FixedAccumulator = 0.0;
+	Managed->PendingDispatchCount = 0;
 }
 
 void UTcnNavSubsystem::SetNavWorldAutoTick(FTcnNavWorldHandle WorldHandle, bool bEnableAutoTick)
@@ -243,30 +275,9 @@ FTcnUnitHandle UTcnNavSubsystem::RegisterUnit(
 	FTcnNavWorldHandle WorldHandle,
 	const FTcnUnitSpawnParams& SpawnParams)
 {
-	FManagedNavWorld* Managed = FindManagedWorld(WorldHandle);
-	if (!Managed)
-	{
-		return FTcnUnitHandle{};
-	}
-
-	FTcnUnitSpawnParams LocalParams = SpawnParams;
-	LocalParams.X -= Managed->BoardOrigin.X;
-	LocalParams.Y -= Managed->BoardOrigin.Y;
-
-	const FTcnUnitHandle UnitHandle = Managed->KernelWorld.RegisterUnit(LocalParams);
-	if (UnitHandle.IsValid())
-	{
-		FTcnUnitNavSnapshot Snap;
-		if (Managed->KernelWorld.GetUnitSnapshot(UnitHandle, Snap))
-		{
-			FPrevUnitPose Pose;
-			Pose.LocalX = Snap.X;
-			Pose.LocalY = Snap.Y;
-			Pose.SurfaceZ = Snap.Z;
-			Pose.Facing = Snap.Facing;
-			Managed->PrevPoses.Add(UnitHandle.Index, Pose);
-		}
-	}
+	FTcnUnitHandle UnitHandle;
+	ETcnRegistrationResult Result;
+	TryRegisterUnit(WorldHandle, SpawnParams, UnitHandle, Result);
 	return UnitHandle;
 }
 
@@ -277,8 +288,10 @@ void UTcnNavSubsystem::UnregisterUnit(FTcnNavWorldHandle WorldHandle, FTcnUnitHa
 	{
 		return;
 	}
-	Managed->KernelWorld.UnregisterUnit(UnitHandle);
-	Managed->PrevPoses.Remove(UnitHandle.Index);
+	if (Managed->KernelWorld.UnregisterUnit(UnitHandle))
+	{
+		Managed->PrevPoses.Remove(UnitHandle.Index);
+	}
 }
 
 void UTcnNavSubsystem::SetUnitTarget(
@@ -299,10 +312,8 @@ void UTcnNavSubsystem::SetUnitMoveGoal(
 {
 	if (FManagedNavWorld* Managed = FindManagedWorld(WorldHandle))
 	{
-		Managed->KernelWorld.IssueMoveOrder(
-			UnitHandle,
-			WorldGoal.X - Managed->BoardOrigin.X,
-			WorldGoal.Y - Managed->BoardOrigin.Y);
+		const FVector2D LocalGoal = Managed->Board.ToLocalXY(WorldGoal);
+		Managed->KernelWorld.IssueMoveOrder(UnitHandle, LocalGoal.X, LocalGoal.Y);
 	}
 }
 
@@ -311,8 +322,9 @@ void UTcnNavSubsystem::IssueGroupOrder(FTcnNavWorldHandle WorldHandle, const FTc
 	if (FManagedNavWorld* Managed = FindManagedWorld(WorldHandle))
 	{
 		FTcnGroupOrderParams LocalParams = Params;
-		LocalParams.GoalX -= Managed->BoardOrigin.X;
-		LocalParams.GoalY -= Managed->BoardOrigin.Y;
+		const FVector2D LocalGoal = Managed->Board.ToLocalXY(FVector2D(Params.GoalX, Params.GoalY));
+		LocalParams.GoalX = LocalGoal.X;
+		LocalParams.GoalY = LocalGoal.Y;
 		Managed->KernelWorld.IssueGroupOrder(LocalParams);
 	}
 }
@@ -370,7 +382,11 @@ bool UTcnNavSubsystem::BeginForcedMotion(
 	{
 		return false;
 	}
-	return Managed->KernelWorld.BeginForcedMotion(UnitHandle, Request);
+	FTcnForcedMotionRequest LocalRequest = Request;
+	const FVector2D LocalDir = Managed->Board.ToLocalVector(FVector2D(Request.DirX, Request.DirY));
+	LocalRequest.DirX = LocalDir.X;
+	LocalRequest.DirY = LocalDir.Y;
+	return Managed->KernelWorld.BeginForcedMotion(UnitHandle, LocalRequest);
 }
 
 bool UTcnNavSubsystem::QueryBehindLandingSpot(
@@ -400,8 +416,8 @@ bool UTcnNavSubsystem::QueryBehindLandingSpot(
 
 	const double SurfaceZ = Managed->StaticProvider
 		? Managed->StaticProvider->SampleSurfaceHeightZ(LocalX, LocalY)
-		: Managed->BoardOrigin.Z;
-	OutWorldLocation = FVector(LocalX + Managed->BoardOrigin.X, LocalY + Managed->BoardOrigin.Y, SurfaceZ);
+		: Managed->Board.Origin.Z;
+	OutWorldLocation = Managed->Board.AtHeight(FVector2D(LocalX, LocalY), SurfaceZ);
 	return true;
 }
 
@@ -416,8 +432,12 @@ FTcnDynamicWallHandle UTcnNavSubsystem::AddDynamicWall(
 	}
 
 	FTcnDynamicWallParams LocalParams = Params;
-	LocalParams.CenterX -= Managed->BoardOrigin.X;
-	LocalParams.CenterY -= Managed->BoardOrigin.Y;
+	const FVector2D LocalCenter = Managed->Board.ToLocalXY(FVector2D(Params.CenterX, Params.CenterY));
+	const FVector2D LocalNormal = Managed->Board.ToLocalVector(FVector2D(Params.NormalX, Params.NormalY));
+	LocalParams.CenterX = LocalCenter.X;
+	LocalParams.CenterY = LocalCenter.Y;
+	LocalParams.NormalX = LocalNormal.X;
+	LocalParams.NormalY = LocalNormal.Y;
 
 	const FTcnDynamicWallHandle WallHandle = Managed->KernelWorld.AddDynamicWall(LocalParams);
 	DispatchPendingEvents(WorldHandle, *Managed);
@@ -449,6 +469,7 @@ bool UTcnNavSubsystem::TryGetUnitSnapshot(
 	const FManagedNavWorld* Managed = FindManagedWorld(WorldHandle);
 	if (!Managed)
 	{
+		OutSnapshot = FTcnUnitNavSnapshot{};
 		return false;
 	}
 
@@ -457,8 +478,13 @@ bool UTcnNavSubsystem::TryGetUnitSnapshot(
 		return false;
 	}
 
-	OutSnapshot.X += Managed->BoardOrigin.X;
-	OutSnapshot.Y += Managed->BoardOrigin.Y;
+	const FVector2D Position = Managed->Board.ToWorldXY(FVector2D(OutSnapshot.X, OutSnapshot.Y));
+	const FVector2D Velocity = Managed->Board.ToWorldVector(FVector2D(OutSnapshot.Vx, OutSnapshot.Vy));
+	OutSnapshot.X = Position.X;
+	OutSnapshot.Y = Position.Y;
+	OutSnapshot.Vx = Velocity.X;
+	OutSnapshot.Vy = Velocity.Y;
+	OutSnapshot.Facing += Managed->Board.YawRadians;
 	return true;
 }
 
@@ -499,12 +525,9 @@ FTcnUnitInterpolatedPose UTcnNavSubsystem::GetUnitInterpolatedPose(
 	}
 
 	OutPose.Handle = UnitHandle;
-	OutPose.Location = FVector(
-		InterpLocalX + Managed->BoardOrigin.X,
-		InterpLocalY + Managed->BoardOrigin.Y,
-		InterpZ);
-	OutPose.YawDegrees = FMath::RadiansToDegrees(InterpFacing);
-	OutPose.Velocity = FVector(Curr.Vx, Curr.Vy, 0.0);
+	OutPose.Location = Managed->Board.AtHeight(FVector2D(InterpLocalX, InterpLocalY), InterpZ);
+	OutPose.YawDegrees = FMath::RadiansToDegrees(InterpFacing + Managed->Board.YawRadians);
+	OutPose.Velocity = FVector(Managed->Board.ToWorldVector(FVector2D(Curr.Vx, Curr.Vy)), 0.0);
 	OutPose.bInForcedMotion = Curr.bInForcedMotion;
 	OutPose.bInRetreatReview = Curr.bInRetreatReview;
 	OutPose.bIsBypassing = Curr.bIsBypassing;
@@ -542,7 +565,7 @@ FVector UTcnNavSubsystem::GetWorldBoardOrigin(FTcnNavWorldHandle WorldHandle) co
 {
 	if (const FManagedNavWorld* Managed = FindManagedWorld(WorldHandle))
 	{
-		return Managed->BoardOrigin;
+		return Managed->Board.Origin;
 	}
 	return FVector::ZeroVector;
 }
@@ -561,11 +584,12 @@ void UTcnNavSubsystem::GetActiveWorldHandles(TArray<FTcnNavWorldHandle>& OutHand
 	OutHandles.Reset();
 	for (int32 Index = 0; Index < ManagedWorlds.Num(); ++Index)
 	{
-		if (ManagedWorlds[Index].bActive)
+		if (ManagedWorlds[Index]->bActive)
 		{
 			FTcnNavWorldHandle Handle;
 			Handle.Index = static_cast<uint32>(Index);
-			Handle.Generation = ManagedWorlds[Index].Generation;
+			Handle.Generation = ManagedWorlds[Index]->Generation;
+			Handle.Scope = ManagedWorlds[Index]->Scope;
 			OutHandles.Add(Handle);
 		}
 	}
@@ -577,8 +601,8 @@ UTcnNavSubsystem::FManagedNavWorld* UTcnNavSubsystem::FindManagedWorld(FTcnNavWo
 	{
 		return nullptr;
 	}
-	FManagedNavWorld& Managed = ManagedWorlds[Handle.Index];
-	return (Managed.bActive && Managed.Generation == Handle.Generation) ? &Managed : nullptr;
+	FManagedNavWorld& Managed = *ManagedWorlds[Handle.Index];
+	return (Managed.bActive && Managed.Generation == Handle.Generation && Managed.Scope == Handle.Scope) ? &Managed : nullptr;
 }
 
 const UTcnNavSubsystem::FManagedNavWorld* UTcnNavSubsystem::FindManagedWorld(FTcnNavWorldHandle Handle) const
@@ -587,8 +611,8 @@ const UTcnNavSubsystem::FManagedNavWorld* UTcnNavSubsystem::FindManagedWorld(FTc
 	{
 		return nullptr;
 	}
-	const FManagedNavWorld& Managed = ManagedWorlds[Handle.Index];
-	return (Managed.bActive && Managed.Generation == Handle.Generation) ? &Managed : nullptr;
+	const FManagedNavWorld& Managed = *ManagedWorlds[Handle.Index];
+	return (Managed.bActive && Managed.Generation == Handle.Generation && Managed.Scope == Handle.Scope) ? &Managed : nullptr;
 }
 
 void UTcnNavSubsystem::CapturePrevPoses(FManagedNavWorld& Managed)
@@ -623,9 +647,27 @@ void UTcnNavSubsystem::DispatchPendingEvents(FTcnNavWorldHandle WorldHandle, FMa
 	TArray<FTcnKernelWallDisplacedEvent> WallDisplacedEvents;
 	Managed.KernelWorld.ConsumePendingEvents(ReviewEvents, ForcedMotionEvents, WallDisplacedEvents);
 
-	if (OnUnitReviewStateChanged.IsBound())
+	const int64 SimulationId = Managed.KernelWorld.GetSimulationId();
+	Managed.PendingDispatchCount += ReviewEvents.Num() + ForcedMotionEvents.Num() + WallDisplacedEvents.Num();
+	// 每条事件广播前重新取世界。上一个回调可能已清场，甚至复用了同一世界槽位。
+	auto TakeNext = [this, WorldHandle, SimulationId]() -> FManagedNavWorld*
 	{
-		for (const FTcnKernelReviewStateEvent& Event : ReviewEvents)
+		FManagedNavWorld* Current = FindManagedWorld(WorldHandle);
+		if (!Current || Current->KernelWorld.GetSimulationId() != SimulationId)
+		{
+			return nullptr;
+		}
+		--Current->PendingDispatchCount;
+		return Current;
+	};
+	for (const FTcnKernelReviewStateEvent& Event : ReviewEvents)
+	{
+		const FManagedNavWorld* Current = TakeNext();
+		if (!Current)
+		{
+			return;
+		}
+		if (OnUnitReviewStateChanged.IsBound() && Current->KernelWorld.IsValidUnit(Event.UnitHandle))
 		{
 			OnUnitReviewStateChanged.Broadcast(
 				WorldHandle,
@@ -635,23 +677,37 @@ void UTcnNavSubsystem::DispatchPendingEvents(FTcnNavWorldHandle WorldHandle, FMa
 		}
 	}
 
-	if (OnForcedMotionCompleted.IsBound())
+	for (const FTcnKernelForcedMotionEvent& Event : ForcedMotionEvents)
 	{
-		for (const FTcnKernelForcedMotionEvent& Event : ForcedMotionEvents)
+		const FManagedNavWorld* Current = TakeNext();
+		if (!Current)
 		{
-			const FVector WorldLanding(
-				Event.LocalX + Managed.BoardOrigin.X,
-				Event.LocalY + Managed.BoardOrigin.Y,
-				Event.SurfaceZ);
+			return;
+		}
+		if (OnForcedMotionCompleted.IsBound() && Current->KernelWorld.IsValidUnit(Event.UnitHandle))
+		{
+			const FVector WorldLanding = Current->Board.AtHeight(FVector2D(Event.LocalX, Event.LocalY), Event.SurfaceZ);
 			OnForcedMotionCompleted.Broadcast(WorldHandle, Event.UnitHandle, Event.Kind, WorldLanding);
 		}
 	}
 
-	if (OnDynamicWallDisplacedUnits.IsBound())
+	for (FTcnKernelWallDisplacedEvent& Event : WallDisplacedEvents)
 	{
-		for (const FTcnKernelWallDisplacedEvent& Event : WallDisplacedEvents)
+		const FManagedNavWorld* Current = TakeNext();
+		if (!Current)
 		{
-			OnDynamicWallDisplacedUnits.Broadcast(WorldHandle, Event.WallHandle, Event.DisplacedUnits);
+			return;
+		}
+		if (OnDynamicWallDisplacedUnits.IsBound() && Current->KernelWorld.GetPathMap().GetDynamicWall(Event.WallHandle))
+		{
+			Event.DisplacedUnits.RemoveAll([Current](FTcnUnitHandle Unit)
+			{
+				return !Current->KernelWorld.IsValidUnit(Unit);
+			});
+			if (!Event.DisplacedUnits.IsEmpty())
+			{
+				OnDynamicWallDisplacedUnits.Broadcast(WorldHandle, Event.WallHandle, Event.DisplacedUnits);
+			}
 		}
 	}
 }

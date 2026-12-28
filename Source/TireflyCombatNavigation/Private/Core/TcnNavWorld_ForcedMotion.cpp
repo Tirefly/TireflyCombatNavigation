@@ -12,7 +12,9 @@ static FORCEINLINE double TcnFmDist2D(double Ax, double Ay, double Bx, double By
 bool FTcnNavWorld::BeginForcedMotion(FTcnUnitHandle Handle, const FTcnForcedMotionRequest& Request)
 {
 	FTcnUnitRecord* Unit = FindUnit(Handle);
-	if (!Unit)
+	if (!Unit || !FMath::IsFinite(Request.DirX) || !FMath::IsFinite(Request.DirY) ||
+		!FMath::IsFinite(Request.Distance) || !FMath::IsFinite(Request.Duration) ||
+		!FMath::IsFinite(Request.ArcHeight) || !FMath::IsFinite(Request.BehindDistance))
 	{
 		return false;
 	}
@@ -111,16 +113,11 @@ bool FTcnNavWorld::FindNearestFreeLandingPos(
 	double& OutY) const
 {
 	const FTcnUnitRecord& Unit = Units[SelfUnitIndex];
-	const double WorldW = PathMap.GetWorldWidth();
-	const double WorldH = PathMap.GetWorldHeight();
 	const double CellSize = PathMap.GetCellSize();
 
-	auto ClampX = [WorldW](double X) { return FMath::Clamp(X, 56.0, WorldW - 56.0); };
-	auto ClampY = [WorldH](double Y) { return FMath::Clamp(Y, 56.0, WorldH - 56.0); };
-
-	auto IsSpotClear = [this, &Unit, SelfUnitIndex, IgnoreUnitIndex, WorldW, WorldH](double Wx, double Wy) -> bool
+	auto IsSpotClear = [this, &Unit, SelfUnitIndex, IgnoreUnitIndex](double Wx, double Wy) -> bool
 	{
-		if (Wx < 56.0 || Wx > WorldW - 56.0 || Wy < 56.0 || Wy > WorldH - 56.0)
+		if (!PathMap.ContainsCircle(FVector2D(Wx, Wy), Unit.CollisionRadius))
 		{
 			return false;
 		}
@@ -137,6 +134,15 @@ bool FTcnNavWorld::FindNearestFreeLandingPos(
 			if (PathMap.IsCellStaticBlocked(
 				PathMap.WorldToGridX(Wx + Offsets[K][0]),
 				PathMap.WorldToGridY(Wy + Offsets[K][1])))
+			{
+				return false;
+			}
+		}
+
+		for (const FReservedLanding& Landing : ReservedLandings)
+		{
+			const double Required = Landing.Radius + Unit.CollisionRadius;
+			if ((Landing.Center - FVector2D(Wx, Wy)).SizeSquared() < FMath::Square(Required - UE_DOUBLE_SMALL_NUMBER))
 			{
 				return false;
 			}
@@ -166,8 +172,9 @@ bool FTcnNavWorld::FindNearestFreeLandingPos(
 		return true;
 	};
 
-	const double Tx = ClampX(TargetX);
-	const double Ty = ClampY(TargetY);
+	const FVector2D Target = PathMap.ClampCircleCenter(FVector2D(TargetX, TargetY), Unit.CollisionRadius);
+	const double Tx = Target.X;
+	const double Ty = Target.Y;
 	if (IsSpotClear(Tx, Ty))
 	{
 		OutX = Tx;
@@ -182,12 +189,13 @@ bool FTcnNavWorld::FindNearestFreeLandingPos(
 		for (int32 S = 0; S < Samples; ++S)
 		{
 			const double Ang = (static_cast<double>(S) / static_cast<double>(Samples)) * UE_DOUBLE_TWO_PI;
-			const double Cx = ClampX(Tx + FMath::Cos(Ang) * Radius);
-			const double Cy = ClampY(Ty + FMath::Sin(Ang) * Radius);
-			if (IsSpotClear(Cx, Cy))
+			const FVector2D Candidate = PathMap.ClampCircleCenter(
+				FVector2D(Tx + FMath::Cos(Ang) * Radius, Ty + FMath::Sin(Ang) * Radius),
+				Unit.CollisionRadius);
+			if (IsSpotClear(Candidate.X, Candidate.Y))
 			{
-				OutX = Cx;
-				OutY = Cy;
+				OutX = Candidate.X;
+				OutY = Candidate.Y;
 				return true;
 			}
 		}
@@ -204,8 +212,6 @@ bool FTcnNavWorld::FindBehindLandingSpotInternal(
 {
 	const FTcnUnitRecord& Jumper = Units[JumperIndex];
 	const FTcnUnitRecord& Target = Units[ReferenceIndex];
-	const double WorldW = PathMap.GetWorldWidth();
-	const double WorldH = PathMap.GetWorldHeight();
 
 	const double BackBase = Target.Facing + UE_DOUBLE_PI;
 	const double IdealDist = (BehindDistance > 0.0)
@@ -218,7 +224,7 @@ bool FTcnNavWorld::FindBehindLandingSpotInternal(
 		const double Ang = BackBase + Off;
 		const double Cx = Target.X + FMath::Cos(Ang) * IdealDist;
 		const double Cy = Target.Y + FMath::Sin(Ang) * IdealDist;
-		if (Cx < 56.0 || Cx > WorldW - 56.0 || Cy < 56.0 || Cy > WorldH - 56.0)
+		if (!PathMap.ContainsCircle(FVector2D(Cx, Cy), Jumper.CollisionRadius))
 		{
 			continue;
 		}
@@ -268,9 +274,18 @@ void FTcnNavWorld::ComputeKnockbackLanding(
 	double& OutY) const
 {
 	const FTcnUnitRecord& Target = Units[UnitIndex];
-	const double WorldW = PathMap.GetWorldWidth();
-	const double WorldH = PathMap.GetWorldHeight();
 	const double Step = TcnConstants::KnockbackRayStep;
+	// 射线首先与按碰撞半径内缩的物理外框相交，再按原步长检查沿途障碍。
+	if (FMath::Abs(DirX) > UE_DOUBLE_SMALL_NUMBER)
+	{
+		const double Edge = DirX > 0.0 ? PathMap.GetWorldWidth() - Target.CollisionRadius : Target.CollisionRadius;
+		Distance = FMath::Min(Distance, FMath::Max(0.0, (Edge - Target.X) / DirX));
+	}
+	if (FMath::Abs(DirY) > UE_DOUBLE_SMALL_NUMBER)
+	{
+		const double Edge = DirY > 0.0 ? PathMap.GetWorldHeight() - Target.CollisionRadius : Target.CollisionRadius;
+		Distance = FMath::Min(Distance, FMath::Max(0.0, (Edge - Target.Y) / DirY));
+	}
 	const int32 Steps = FMath::Max(1, FMath::CeilToInt(Distance / Step));
 
 	double LastValidX = Target.X;
@@ -280,7 +295,7 @@ void FTcnNavWorld::ComputeKnockbackLanding(
 		const double D = FMath::Min(Distance, static_cast<double>(I) * Step);
 		const double Cx = Target.X + DirX * D;
 		const double Cy = Target.Y + DirY * D;
-		if (Cx < 56.0 || Cx > WorldW - 56.0 || Cy < 56.0 || Cy > WorldH - 56.0)
+		if (!PathMap.ContainsCircle(FVector2D(Cx, Cy), Target.CollisionRadius))
 		{
 			break;
 		}
@@ -328,6 +343,9 @@ void FTcnNavWorld::StartForcedMotionInternal(uint32 UnitIndex, const FTcnForcedM
 	Unit.ForcedMotion = Motion;
 	Unit.ForcedMotion.bActive = true;
 	Unit.ForcedMotion.bReserved = true;
+	Unit.StallBlocker.Reset();
+	Unit.StuckFrames = 0;
+	ReleaseInvalidLandings();
 }
 
 void FTcnNavWorld::StepForcedMotion(uint32 UnitIndex)
@@ -344,8 +362,11 @@ void FTcnNavWorld::StepForcedMotion(uint32 UnitIndex)
 	const bool bEaseOut = (M.Kind == ETcnForcedMotionKind::Knockback || M.Kind == ETcnForcedMotionKind::WallPush);
 	const double Ease = bEaseOut ? (1.0 - (1.0 - T) * (1.0 - T)) : T;
 
-	Unit.X = M.StartX + (M.EndX - M.StartX) * Ease;
-	Unit.Y = M.StartY + (M.EndY - M.StartY) * Ease;
+	const FVector2D Center = PathMap.ClampCircleCenter(
+		FVector2D(M.StartX + (M.EndX - M.StartX) * Ease, M.StartY + (M.EndY - M.StartY) * Ease),
+		Unit.CollisionRadius);
+	Unit.X = Center.X;
+	Unit.Y = Center.Y;
 	const double BaseZ = StaticProvider ? StaticProvider->SampleSurfaceHeightZ(Unit.X, Unit.Y) : Config.BoardOriginZ;
 	Unit.Z = BaseZ + 4.0 * M.ArcHeight * T * (1.0 - T);
 

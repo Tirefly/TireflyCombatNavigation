@@ -6,6 +6,7 @@
 #include "Core/TcnUnitRecord.h"
 #include "StaticProvider/TcnStaticNavProvider.h"
 #include "Types/TcnNavTypes.h"
+#include "Types/TcnSpatialTypes.h"
 
 #pragma region FootprintRect
 
@@ -31,37 +32,106 @@ class TIREFLYCOMBATNAVIGATION_API FTcnPathMap
 public:
 	FTcnPathMap();
 
-	/** 从静态导航提供者初始化尺寸、静态阻挡与 3 层金字塔 */
-	void InitializeFromProvider(const ITcnStaticNavProvider& Provider);
+	// 返回当前动态对象所属的模拟身份，不随普通固定帧推进变化。
+	int64 GetSimulationId() const { return SimulationId; }
 
-	/** 按指定尺寸重置为空图 */
-	void Reset(int32 InWidth, int32 InHeight, double InCellSize = TcnConstants::DefaultCellSize);
+	// 保留静态覆盖与地形，释放上一次模拟使用的临时数据并更换动态对象作用域。
+	void ResetDynamicState();
+
+	// 返回使用句柄独立管理的静态矩形数。
+	int32 GetStaticObstacleCount() const { return StaticObstacles.Num() - FreeStaticObstacleIndices.Num(); }
+
+	// 返回新增矩形的身份，未覆盖任何格或参数非法时返回无效句柄。
+	FTcnStaticObstacleHandle AddStaticObstacle(const FTcnStaticObstacleParams& LocalParams);
+
+	// 返回是否整块替换成功，失败时保持原来的覆盖。
+	bool ReplaceStaticObstacle(FTcnStaticObstacleHandle Handle, const FTcnStaticObstacleParams& LocalParams);
+
+	// 仅撤销对应矩形的阻挡引用，返回句柄是否仍有效。
+	bool RemoveStaticObstacle(FTcnStaticObstacleHandle Handle);
+
+	// 重新栅格化已登记矩形，返回是否刷新成功。
+	bool RefreshStaticObstacle(FTcnStaticObstacleHandle Handle);
+
+	// 返回句柄是否有效。按行优先顺序复制当前的实际覆盖格。
+	bool TryGetObstacleCells(FTcnStaticObstacleHandle Handle, TArray<FIntPoint>& OutCells) const;
+
+	/**
+	 * @param Cell 零基局部格号
+	 * @param Units 当前世界的单位记录，用于区分当前位置与预留
+	 * @param OutInfo 仅填写本层持有的阻挡和占位，坐标、高度和来源由上层补齐
+	 * @return 格号是否在图内。
+	 */
+	bool ReadCellLayers(FIntPoint Cell, TConstArrayView<FTcnUnitRecord> Units, FTcnCellInfo& OutInfo) const;
+
+	// 仅更新动态通行层，不污染基础地形和宏观寻路金字塔。
+	void ChangeLandingCoverage(TConstArrayView<int32> CellIndices, bool bReserve);
+
+	/**
+	 * @param GridSize 导航格列数与行数
+	 * @param InCellSize 格长
+	 * @param Extent 实际长宽，零向量表示整个网格
+	 * @return 网格能覆盖场地且末行、末列均有实际面积时返回真。
+	 */
+	static bool HasValidCoverage(FIntPoint GridSize, double InCellSize, FVector2D Extent);
+
+	/** 从静态导航提供者初始化尺寸、静态阻挡与 3 层金字塔 */
+	void InitializeFromProvider(const ITcnStaticNavProvider& Provider, FVector2D InPhysicalSize = FVector2D::ZeroVector);
+
+	/**
+	 * @param InWidth 横向格数
+	 * @param InHeight 纵向格数
+	 * @param InCellSize 导航格边长
+	 * @param InPhysicalSize 精确外框，默认铺满网格
+	 */
+	void Reset(
+		int32 InWidth,
+		int32 InHeight,
+		double InCellSize = TcnConstants::DefaultCellSize,
+		FVector2D InPhysicalSize = FVector2D::ZeroVector);
 
 	FORCEINLINE int32 GetWidth() const { return Width; }
 	FORCEINLINE int32 GetHeight() const { return Height; }
 	FORCEINLINE int32 GetSize() const { return Size; }
 	FORCEINLINE double GetCellSize() const { return CellSize; }
-	FORCEINLINE double GetWorldWidth() const { return static_cast<double>(Width) * CellSize; }
-	FORCEINLINE double GetWorldHeight() const { return static_cast<double>(Height) * CellSize; }
+	FORCEINLINE double GetWorldWidth() const { return PhysicalSize.X; }
+	FORCEINLINE double GetWorldHeight() const { return PhysicalSize.Y; }
+
+	// 返回完整碰撞圆能否容纳在物理边界内。仅抵消局部和世界坐标往返的浮点误差。
+	bool ContainsCircle(FVector2D Center, double Radius) const
+	{
+		return Radius > 0.0 && Radius * 2.0 <= FMath::Min(PhysicalSize.X, PhysicalSize.Y) &&
+			Center.X >= Radius - UE_DOUBLE_SMALL_NUMBER && Center.Y >= Radius - UE_DOUBLE_SMALL_NUMBER &&
+			Center.X <= PhysicalSize.X - Radius + UE_DOUBLE_SMALL_NUMBER &&
+			Center.Y <= PhysicalSize.Y - Radius + UE_DOUBLE_SMALL_NUMBER;
+	}
+
+	// 返回已登记单位最靠近请求位置的界内圆心，不能用于修正注册输入。
+	FVector2D ClampCircleCenter(FVector2D Center, double Radius) const
+	{
+		return FVector2D(
+			FMath::Clamp(Center.X, Radius, PhysicalSize.X - Radius),
+			FMath::Clamp(Center.Y, Radius, PhysicalSize.Y - Radius));
+	}
 
 	FORCEINLINE int32 WorldToGridX(double WorldX) const
 	{
-		return FMath::Clamp(FMath::FloorToInt(WorldX / CellSize), 0, Width - 1);
+		return FMath::Clamp(TcnConstants::FloorGridCoordinate(WorldX / CellSize), 0, Width - 1);
 	}
 
 	FORCEINLINE int32 WorldToGridY(double WorldY) const
 	{
-		return FMath::Clamp(FMath::FloorToInt(WorldY / CellSize), 0, Height - 1);
+		return FMath::Clamp(TcnConstants::FloorGridCoordinate(WorldY / CellSize), 0, Height - 1);
 	}
 
 	FORCEINLINE double GridToWorldX(int32 GridX) const
 	{
-		return (static_cast<double>(GridX) + 0.5) * CellSize;
+		return TcnConstants::GridCenter(GridX, CellSize, PhysicalSize.X);
 	}
 
 	FORCEINLINE double GridToWorldY(int32 GridY) const
 	{
-		return (static_cast<double>(GridY) + 0.5) * CellSize;
+		return TcnConstants::GridCenter(GridY, CellSize, PhysicalSize.Y);
 	}
 
 	FORCEINLINE bool InBounds(int32 GridX, int32 GridY) const
@@ -158,10 +228,56 @@ public:
 	FORCEINLINE const TArray<FTcnFootprint>& GetFootprints() const { return Footprints; }
 
 private:
+	// 保留实际写入的格号，撤销不依赖重复的浮点几何判定。
+	struct FStaticObstacle
+	{
+		// 槽位重用时递增。
+		uint32 Generation = 0;
+
+		// 刷新时使用原始局部矩形。
+		FTcnStaticObstacleParams Params;
+
+		// 空列表代表已释放。
+		TArray<int32> CoveredCells;
+
+		// 用于局部更新寻路金字塔。
+		FTcnGridRect Bounds;
+	};
+
+	// 返回能否完整生成覆盖，计算期间不触碰路径图。
+	bool RasterizeObstacle(const FTcnStaticObstacleParams& Params, FStaticObstacle& OutObstacle) const;
+
+	// 返回指定代际是否仍占用该槽。
+	bool HasStaticObstacle(FTcnStaticObstacleHandle Handle) const;
+
+	// 原子替换前后只刷新各自包围盒。
+	void StampObstacle(const FStaticObstacle& Obstacle, bool bAdd);
+
+	// 地形、障碍和墙共用总引用，并据此维护寻路掩码。
+	void ChangeBlockerCount(int32 CellIndex, bool bAdd);
+
+	// 为地形刷新保留一份计数空间，防止重叠层溢出后变为可行走格。
+	bool CanAddBlocker(int32 CellIndex) const;
+
+	// 手工障碍与动态墙分层计数，总计数仍供查询与原有寻路使用。
+	TArray<uint16> StaticObstacleRefCount;
+	// 槽位在障碍生命周期内保持稳定。
+	TArray<FStaticObstacle> StaticObstacles;
+	// 释放后保留代数，供再次分配。
+	TArray<int32> FreeStaticObstacleIndices;
+
+	// 两个不重叠的圆也可能覆盖同一个导航格，撤销时不能清掉其他预留。
+	TArray<int32> LandingCellCounts;
+
+	// 本次模拟的不可复用身份。
+	int64 SimulationId = 0;
+
 	int32 Width = TcnConstants::DefaultGridWidth;
 	int32 Height = TcnConstants::DefaultGridHeight;
 	int32 Size = TcnConstants::DefaultGridWidth * TcnConstants::DefaultGridHeight;
 	double CellSize = TcnConstants::DefaultCellSize;
+	// 保留最后一行或一列的实际长度，避免向上取整改变战场边界。
+	FVector2D PhysicalSize = FVector2D::ZeroVector;
 
 	TArray<uint8> StaticMask;
 	TArray<uint8> BaseStaticTerrainMask;

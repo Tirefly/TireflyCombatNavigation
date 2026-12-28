@@ -4,6 +4,11 @@
 
 static FORCEINLINE double TcnMoveNormalizeAngle(double Angle)
 {
+	// 外部可直接设置逻辑朝向，大角度逐圈相减可能失去精度并导致死循环。
+	if (FMath::Abs(Angle) > UE_DOUBLE_TWO_PI)
+	{
+		Angle = FMath::Fmod(Angle, UE_DOUBLE_TWO_PI);
+	}
 	while (Angle > UE_DOUBLE_PI)
 	{
 		Angle -= UE_DOUBLE_TWO_PI;
@@ -92,10 +97,33 @@ void FTcnNavWorld::StepFixedFrame()
 			UpdateUnitSeparation(UnitIndex);
 		}
 		ApplyMoveAndSeparation(UnitIndex);
+		if (Config.bEnableStalledPathRecovery && Unit.StallBlocker.IsValid())
+		{
+			// 只认连续的真实停滞。被动挤压、礼让、复核、接敌和阻挡者离开都会中断观察。
+			const FTcnUnitRecord* Blocker = FindUnit(Unit.StallBlocker);
+			const bool bStalled = Blocker && !Blocker->ForcedMotion.bActive && Blocker->IsStationary() &&
+				Unit.IsStationary() && Unit.StallTarget == Unit.TargetHandle &&
+				Unit.bIsBypassing && !Unit.bHoldPosition && !Unit.bIsEngagedStationary && Unit.MoveSpeed > 0.0 &&
+				Unit.StallCenter.Equals(FVector2D(Unit.X, Unit.Y), TcnConstants::EpsilonDeadzone) &&
+				Unit.StallBlockerCenter.Equals(FVector2D(Blocker->X, Blocker->Y), TcnConstants::EpsilonDeadzone);
+			if (bStalled)
+			{
+				Unit.StuckFrames = FMath::Min(Unit.StuckFrames + 1, 2 * TcnConstants::LogicHz);
+			}
+			else
+			{
+				Unit.StallBlocker.Reset();
+				Unit.StuckFrames = 0;
+			}
+		}
 		RecordCellAndCheckProgress(Unit);
 	}
 
 	// 阶段 6：红线与运行诊断统计
+	if (!ReservedLandings.IsEmpty())
+	{
+		ReleaseInvalidLandings();
+	}
 	UpdateDiagnostics();
 }
 
@@ -207,8 +235,10 @@ void FTcnNavWorld::UpdateUnitNav(uint32 UnitIndex)
 	{
 		if (const FTcnUnitRecord* Target = FindUnit(Unit.TargetHandle))
 		{
-			GoalX = Target->X;
-			GoalY = Target->Y;
+			// 体型较小的追击目标可以更靠近边界。
+			const FVector2D Goal = PathMap.ClampCircleCenter(FVector2D(Target->X, Target->Y), Unit.CollisionRadius);
+			GoalX = Goal.X;
+			GoalY = Goal.Y;
 			TargetUnitIndex = Unit.TargetHandle.Index;
 		}
 	}
@@ -460,8 +490,12 @@ void FTcnNavWorld::StepCLrPath(uint32 UnitIndex, double GoalX, double GoalY, uin
 		Query.RecentCells = Unit.RecentCells;
 		Query.RecentCellCount = Unit.RecentCellCount;
 
-		const FTcnLocalPathResult Res = Pathfinder.FindLocalPath(Query);
+		FTcnLocalPathResult Res = Pathfinder.FindLocalPath(Query);
 		++Diagnostics.LocalAStarCalls;
+		if (Config.bEnableStalledPathRecovery)
+		{
+			TryRecoverStalledPath(UnitIndex, TargetUnitIndex, Query, Res);
+		}
 		if (Res.bPartial)
 		{
 			Unit.NavFlags |= TcnNavFlags::Partial;
@@ -859,9 +893,10 @@ FTcnNavWorld::FTcnLocalGoalSpec FTcnNavWorld::ComputeLocalAStarGoal(
 		return FTcnLocalGoalSpec{ GoalX, GoalY, TargetFootprintId, 140 };
 	}
 	const double StepDist = TcnConstants::FormationDistBase;
-	const double Lx = FMath::Clamp(Unit.X + (Dx / Dist) * StepDist, 64.0, PathMap.GetWorldWidth() - 64.0);
-	const double Ly = FMath::Clamp(Unit.Y + (Dy / Dist) * StepDist, 64.0, PathMap.GetWorldHeight() - 64.0);
-	return FTcnLocalGoalSpec{ Lx, Ly, INDEX_NONE, TcnConstants::LocalAStarBudget };
+	const FVector2D LocalGoal = PathMap.ClampCircleCenter(
+		FVector2D(Unit.X + (Dx / Dist) * StepDist, Unit.Y + (Dy / Dist) * StepDist),
+		Unit.CollisionRadius);
+	return FTcnLocalGoalSpec{ LocalGoal.X, LocalGoal.Y, INDEX_NONE, TcnConstants::LocalAStarBudget };
 }
 
 bool FTcnNavWorld::IsNextLocalWaypointClear(uint32 UnitIndex, uint32 TargetUnitIndex)
@@ -1077,8 +1112,9 @@ void FTcnNavWorld::ApplyMoveAndSeparation(uint32 UnitIndex)
 		CurY += TotalVy * TcnConstants::LogicDt;
 	}
 
-	const double Nx = FMath::Clamp(CurX, 48.0, PathMap.GetWorldWidth() - 48.0);
-	const double Ny = FMath::Clamp(CurY, 48.0, PathMap.GetWorldHeight() - 48.0);
+	const FVector2D Next = PathMap.ClampCircleCenter(FVector2D(CurX, CurY), Unit.CollisionRadius);
+	const double Nx = Next.X;
+	const double Ny = Next.Y;
 	const int32 Ngx = PathMap.WorldToGridX(Nx);
 	const int32 Ngy = PathMap.WorldToGridY(Ny);
 

@@ -40,14 +40,16 @@ void UTcnNavSyncComponent::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void UTcnNavSyncComponent::BindToNavUnit(FTcnNavWorldHandle InWorldHandle, FTcnUnitHandle InUnitHandle)
 {
+	UWorld* World = GetWorld();
+	UTcnNavSubsystem* Navigation = World ? World->GetSubsystem<UTcnNavSubsystem>() : nullptr;
+	if (!Navigation || !Navigation->IsUnitValidInWorld(InWorldHandle, InUnitHandle))
+	{
+		return;
+	}
 	WorldHandle = InWorldHandle;
 	UnitHandle = InUnitHandle;
-	const bool bValid = IsBoundToNavUnit();
-	SetComponentTickEnabled(bValid);
-	if (bValid)
-	{
-		ApplyPoseFromSubsystem(0.0f, true);
-	}
+	SetComponentTickEnabled(true);
+	ApplyPoseFromSubsystem(0.0f, true);
 }
 
 void UTcnNavSyncComponent::UnbindFromNavUnit()
@@ -59,7 +61,21 @@ void UTcnNavSyncComponent::UnbindFromNavUnit()
 
 bool UTcnNavSyncComponent::IsBoundToNavUnit() const
 {
-	return WorldHandle.IsValid() && UnitHandle.IsValid();
+	UWorld* World = GetWorld();
+	const UTcnNavSubsystem* Navigation = World ? World->GetSubsystem<UTcnNavSubsystem>() : nullptr;
+	return Navigation && Navigation->IsUnitValidInWorld(WorldHandle, UnitHandle);
+}
+
+bool UTcnNavSyncComponent::UnbindIfMatches(
+	FTcnNavWorldHandle ExpectedWorld,
+	FTcnUnitHandle ExpectedUnit)
+{
+	if (!ExpectedUnit.IsValid() || ExpectedWorld != WorldHandle || ExpectedUnit != UnitHandle)
+	{
+		return false;
+	}
+	UnbindFromNavUnit();
+	return true;
 }
 
 bool UTcnNavSyncComponent::SyncNow()
@@ -71,6 +87,7 @@ bool UTcnNavSyncComponent::ApplyPoseFromSubsystem(float DeltaTime, bool bSnapRot
 {
 	if (!IsBoundToNavUnit())
 	{
+		UnbindFromNavUnit();
 		return false;
 	}
 

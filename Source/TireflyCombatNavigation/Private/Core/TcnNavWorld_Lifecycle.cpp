@@ -17,27 +17,34 @@ FTcnNavWorld::FTcnNavWorld()
 void FTcnNavWorld::Initialize(const FTcnWorldConfig& InConfig, const ITcnStaticNavProvider* InStaticProvider)
 {
 	Config = InConfig;
+	// 初始化将直接替换整个路径图，原图上的预留索引不再适用。
+	ReservedLandings.Reset();
 	Tuning = InConfig.Tuning;
 	StaticProvider = InStaticProvider;
 
 	if (StaticProvider)
 	{
-		PathMap.InitializeFromProvider(*StaticProvider);
-		Config.GridWidth = PathMap.GetWidth();
-		Config.GridHeight = PathMap.GetHeight();
-		Config.CellSize = PathMap.GetCellSize();
+		PathMap.InitializeFromProvider(*StaticProvider, Config.PhysicalSize);
 	}
 	else
 	{
-		PathMap.Reset(Config.GridWidth, Config.GridHeight, Config.CellSize);
+		PathMap.Reset(Config.GridWidth, Config.GridHeight, Config.CellSize, Config.PhysicalSize);
 	}
 
+	Config.GridWidth = PathMap.GetWidth();
+	Config.GridHeight = PathMap.GetHeight();
+	Config.CellSize = PathMap.GetCellSize();
+	Config.PhysicalSize = FVector2D(PathMap.GetWorldWidth(), PathMap.GetWorldHeight());
 	Pathfinder.Initialize(&PathMap);
 	ResetSimulation();
 }
 
 void FTcnNavWorld::ResetSimulation()
 {
+	while (!ReservedLandings.IsEmpty())
+	{
+		ReleaseLanding(ReservedLandings.Num() - 1);
+	}
 	for (FTcnUnitRecord& Unit : Units)
 	{
 		if (Unit.bActive && Unit.FootprintId != INDEX_NONE)
@@ -49,12 +56,17 @@ void FTcnNavWorld::ResetSimulation()
 	FreeUnitIndices.Reset();
 	Clusters.Reset();
 	NextClusterId = 1;
-	PathMap.ClearDynamicWalls();
+	PathMap.ResetDynamicState();
+	Pathfinder.ResetFrameBudget();
+	ShuffledActiveIndices.Reset();
+	ScratchBlockers.Reset();
+	ScratchStationaryBlockers.Reset();
 
 	FrameCount = 0;
 	SimTime = 0.0;
 	Rng.Seed((Config.RngSeed > 0) ? static_cast<uint32>(Config.RngSeed) : TcnConstants::DefaultRngSeed);
 	Diagnostics = FTcnWorldDiagnostics{};
+	Diagnostics.bStalledPathRecoveryEnabled = Config.bEnableStalledPathRecovery;
 	PendingReviewEvents.Reset();
 	PendingForcedMotionEvents.Reset();
 	PendingWallDisplacedEvents.Reset();
@@ -74,6 +86,7 @@ void FTcnNavWorld::ApplyTuningOverride(const FTcnNavTuningParams& InTuning)
 void FTcnNavWorld::AddStaticObstacleRect(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY)
 {
 	PathMap.AddStaticObstacleRect(MinX, MinY, MaxX, MaxY);
+	InvalidateStaticPaths();
 }
 
 void FTcnNavWorld::SyncStaticTerrainRect(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY)
@@ -81,6 +94,20 @@ void FTcnNavWorld::SyncStaticTerrainRect(int32 MinX, int32 MinY, int32 MaxX, int
 	if (StaticProvider)
 	{
 		PathMap.SyncStaticTerrainRect(*StaticProvider, MinX, MinY, MaxX, MaxY);
+		InvalidateStaticPaths();
+		for (FTcnUnitRecord& Unit : Units)
+		{
+			if (!Unit.bActive || Unit.ForcedMotion.bActive)
+			{
+				continue;
+			}
+			const int32 X = PathMap.WorldToGridX(Unit.X);
+			const int32 Y = PathMap.WorldToGridY(Unit.Y);
+			if (X >= MinX && X <= MaxX && Y >= MinY && Y <= MaxY)
+			{
+				Unit.Z = StaticProvider->SampleSurfaceHeightZ(Unit.X, Unit.Y);
+			}
+		}
 	}
 }
 
@@ -97,8 +124,37 @@ void FTcnNavWorld::ConsumePendingEvents(
 	PendingWallDisplacedEvents.Reset();
 }
 
-FTcnUnitHandle FTcnNavWorld::RegisterUnit(const FTcnUnitSpawnParams& Params)
+ETcnRegistrationResult FTcnNavWorld::CheckUnitRegistration(const FTcnUnitSpawnParams& Params) const
 {
+	if (Config.PhysicalSize.IsZero())
+	{
+		return ETcnRegistrationResult::RR_InvalidWorld;
+	}
+	if (!FMath::IsFinite(Params.X) || !FMath::IsFinite(Params.Y) || !FMath::IsFinite(Params.Facing) ||
+		!FMath::IsFinite(Params.CollisionRadius) || Params.CollisionRadius <= 0.0 ||
+		!FMath::IsFinite(Params.MoveSpeed) || !FMath::IsFinite(Params.EngageRange) || !FMath::IsFinite(Params.TurnRate))
+	{
+		return ETcnRegistrationResult::RR_InvalidInput;
+	}
+	return PathMap.ContainsCircle(FVector2D(Params.X, Params.Y), Params.CollisionRadius)
+		? ETcnRegistrationResult::RR_Success
+		: ETcnRegistrationResult::RR_OutsideBounds;
+}
+
+FTcnUnitHandle FTcnNavWorld::RegisterUnit(
+	const FTcnUnitSpawnParams& Params,
+	ETcnRegistrationResult* OutResult)
+{
+	const ETcnRegistrationResult Result = CheckUnitRegistration(Params);
+	if (OutResult)
+	{
+		*OutResult = Result;
+	}
+	if (Result != ETcnRegistrationResult::RR_Success)
+	{
+		return FTcnUnitHandle::Invalid();
+	}
+
 	uint32 SlotIndex = 0u;
 	if (FreeUnitIndices.Num() > 0)
 	{
@@ -120,7 +176,7 @@ FTcnUnitHandle FTcnNavWorld::RegisterUnit(const FTcnUnitSpawnParams& Params)
 	Unit.Z = StaticProvider ? StaticProvider->SampleSurfaceHeightZ(Params.X, Params.Y) : Config.BoardOriginZ;
 	Unit.Facing = Params.Facing;
 	Unit.TargetFacing = Params.Facing;
-	Unit.CollisionRadius = FMath::Max(1.0, Params.CollisionRadius);
+	Unit.CollisionRadius = Params.CollisionRadius;
 	Unit.MoveSpeed = FMath::Max(0.0, Params.MoveSpeed);
 	Unit.EngageRange = FMath::Max(0.0, Params.EngageRange);
 	Unit.TurnRate = Params.TurnRate;
@@ -139,7 +195,8 @@ FTcnUnitHandle FTcnNavWorld::RegisterUnit(const FTcnUnitSpawnParams& Params)
 	Unit.LastCellIdx = GetCellIdx(Unit.X, Unit.Y);
 
 	++Diagnostics.ActiveUnitCount;
-	return FTcnUnitHandle{ SlotIndex, Unit.Generation };
+	ReleaseInvalidLandings();
+	return FTcnUnitHandle{ SlotIndex, Unit.Generation, GetSimulationId() };
 }
 
 bool FTcnNavWorld::UnregisterUnit(FTcnUnitHandle Handle)
@@ -168,7 +225,10 @@ bool FTcnNavWorld::UnregisterUnit(FTcnUnitHandle Handle)
 	Unit->TargetHandle = FTcnUnitHandle::Invalid();
 	Unit->ClusterId = INDEX_NONE;
 
-	FreeUnitIndices.Add(Handle.Index);
+	if (Unit->Generation != MAX_uint32)
+	{
+		FreeUnitIndices.Add(Handle.Index);
+	}
 	Diagnostics.ActiveUnitCount = FMath::Max(0, Diagnostics.ActiveUnitCount - 1);
 	return true;
 }
@@ -229,19 +289,20 @@ bool FTcnNavWorld::SetUnitHoldPosition(FTcnUnitHandle Handle, bool bHold)
 bool FTcnNavWorld::SetUnitFacing(FTcnUnitHandle Handle, double NewFacing)
 {
 	FTcnUnitRecord* Unit = FindUnit(Handle);
-	if (!Unit)
+	if (!Unit || !FMath::IsFinite(NewFacing))
 	{
 		return false;
 	}
 	Unit->Facing = NewFacing;
 	Unit->TargetFacing = NewFacing;
+	Unit->TurnVelocity = 0.0;
 	return true;
 }
 
 bool FTcnNavWorld::SetUnitPosition(FTcnUnitHandle Handle, double NewX, double NewY)
 {
 	FTcnUnitRecord* Unit = FindUnit(Handle);
-	if (!Unit)
+	if (!Unit || !PathMap.ContainsCircle(FVector2D(NewX, NewY), Unit->CollisionRadius))
 	{
 		return false;
 	}
@@ -253,13 +314,14 @@ bool FTcnNavWorld::SetUnitPosition(FTcnUnitHandle Handle, double NewX, double Ne
 		PathMap.ReserveUnitFootprintAt(Unit->FootprintId, Unit->X, Unit->Y, Unit->CollisionRadius);
 	}
 	Unit->LastCellIdx = GetCellIdx(Unit->X, Unit->Y);
+	ReleaseInvalidLandings();
 	return true;
 }
 
 bool FTcnNavWorld::IssueMoveOrder(FTcnUnitHandle Handle, double GoalX, double GoalY)
 {
 	FTcnUnitRecord* Unit = FindUnit(Handle);
-	if (!Unit)
+	if (!Unit || !FMath::IsFinite(GoalX) || !FMath::IsFinite(GoalY))
 	{
 		return false;
 	}
@@ -276,8 +338,9 @@ bool FTcnNavWorld::IssueMoveOrder(FTcnUnitHandle Handle, double GoalX, double Go
 	Unit->LocalRepathCooldown = 0;
 	ClearRetreatReview(*Unit);
 
-	const double ClampedX = FMath::Clamp(GoalX, 64.0, PathMap.GetWorldWidth() - 64.0);
-	const double ClampedY = FMath::Clamp(GoalY, 64.0, PathMap.GetWorldHeight() - 64.0);
+	const FVector2D Goal = PathMap.ClampCircleCenter(FVector2D(GoalX, GoalY), Unit->CollisionRadius);
+	const double ClampedX = Goal.X;
+	const double ClampedY = Goal.Y;
 	Unit->OrderType = ETcnOrderType::MoveToPoint;
 	Unit->TargetHandle = FTcnUnitHandle::Invalid();
 	Unit->GoalX = ClampedX;
@@ -301,6 +364,10 @@ bool FTcnNavWorld::IssueMoveOrder(FTcnUnitHandle Handle, double GoalX, double Go
 
 void FTcnNavWorld::IssueGroupOrder(const FTcnGroupOrderParams& Params)
 {
+	if (!FMath::IsFinite(Params.GoalX) || !FMath::IsFinite(Params.GoalY))
+	{
+		return;
+	}
 	TArray<FTcnUnitHandle> ValidHandles;
 	ValidHandles.Reserve(Params.Units.Num());
 	double SumX = 0.0;
@@ -335,9 +402,6 @@ void FTcnNavWorld::IssueGroupOrder(const FTcnGroupOrderParams& Params)
 		AssignedClusterId = Group.ClusterId;
 	}
 
-	const double WorldW = PathMap.GetWorldWidth();
-	const double WorldH = PathMap.GetWorldHeight();
-
 	for (const FTcnUnitHandle& Handle : ValidHandles)
 	{
 		FTcnUnitRecord* Unit = FindUnit(Handle);
@@ -360,8 +424,9 @@ void FTcnNavWorld::IssueGroupOrder(const FTcnGroupOrderParams& Params)
 
 		const double Dx = (ValidHandles.Num() > 1) ? FMath::Clamp(Unit->X - CenterX, -180.0, 180.0) : 0.0;
 		const double Dy = (ValidHandles.Num() > 1) ? FMath::Clamp(Unit->Y - CenterY, -180.0, 180.0) : 0.0;
-		const double Gx = FMath::Clamp(Params.GoalX + Dx, 64.0, WorldW - 64.0);
-		const double Gy = FMath::Clamp(Params.GoalY + Dy, 64.0, WorldH - 64.0);
+		const FVector2D Goal = PathMap.ClampCircleCenter(FVector2D(Params.GoalX + Dx, Params.GoalY + Dy), Unit->CollisionRadius);
+		const double Gx = Goal.X;
+		const double Gy = Goal.Y;
 
 		Unit->OrderType = ETcnOrderType::MoveToPoint;
 		Unit->GoalX = Gx;
@@ -387,7 +452,8 @@ void FTcnNavWorld::IssueGroupOrder(const FTcnGroupOrderParams& Params)
 bool FTcnNavWorld::SetUnitTarget(FTcnUnitHandle SelfHandle, FTcnUnitHandle TargetHandle)
 {
 	FTcnUnitRecord* Unit = FindUnit(SelfHandle);
-	if (!Unit)
+	// 空句柄代表主动清空目标，过期句柄则不能影响当前指令。
+	if (!Unit || (TargetHandle.IsValid() && !FindUnit(TargetHandle)))
 	{
 		return false;
 	}
@@ -458,6 +524,7 @@ bool FTcnNavWorld::GetUnitSnapshot(FTcnUnitHandle Handle, FTcnUnitNavSnapshot& O
 	const FTcnUnitRecord* Unit = FindUnit(Handle);
 	if (!Unit)
 	{
+		OutSnapshot = FTcnUnitNavSnapshot{};
 		return false;
 	}
 
@@ -497,7 +564,7 @@ bool FTcnNavWorld::IsUnitInEngageRange(FTcnUnitHandle SelfHandle, FTcnUnitHandle
 
 FTcnUnitRecord* FTcnNavWorld::FindUnit(FTcnUnitHandle Handle)
 {
-	if (!Handle.IsValid() || !Units.IsValidIndex(static_cast<int32>(Handle.Index)))
+	if (!Handle.IsValid() || Handle.Scope != GetSimulationId() || !Units.IsValidIndex(static_cast<int32>(Handle.Index)))
 	{
 		return nullptr;
 	}
@@ -507,7 +574,7 @@ FTcnUnitRecord* FTcnNavWorld::FindUnit(FTcnUnitHandle Handle)
 
 const FTcnUnitRecord* FTcnNavWorld::FindUnit(FTcnUnitHandle Handle) const
 {
-	if (!Handle.IsValid() || !Units.IsValidIndex(static_cast<int32>(Handle.Index)))
+	if (!Handle.IsValid() || Handle.Scope != GetSimulationId() || !Units.IsValidIndex(static_cast<int32>(Handle.Index)))
 	{
 		return nullptr;
 	}
@@ -521,7 +588,7 @@ FTcnUnitHandle FTcnNavWorld::MakeHandle(uint32 UnitIndex) const
 	{
 		return FTcnUnitHandle::Invalid();
 	}
-	return FTcnUnitHandle{ UnitIndex, Units[UnitIndex].Generation };
+	return FTcnUnitHandle{ UnitIndex, Units[UnitIndex].Generation, GetSimulationId() };
 }
 
 int32 FTcnNavWorld::GetCellIdx(double WorldX, double WorldY) const

@@ -141,10 +141,10 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnWorldConfig
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World", meta = (ClampMin = "1.0"))
 	double CellSize = TcnConstants::DefaultCellSize;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World", meta = (ClampMin = "4"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World", meta = (ClampMin = "1"))
 	int32 GridWidth = TcnConstants::DefaultGridWidth;
 
-	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World", meta = (ClampMin = "4"))
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World", meta = (ClampMin = "1"))
 	int32 GridHeight = TcnConstants::DefaultGridHeight;
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
@@ -156,9 +156,18 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnWorldConfig
 
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
 	FTcnNavTuningParams Tuning;
+
+	// 精确物理尺寸。零向量表示铺满网格，末格允许仅覆盖部分面积。
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
+	FVector2D PhysicalSize = FVector2D::ZeroVector;
+
+	// 默认保留原局部寻路策略。开启后，仅在可复现的持续动态阻塞下补做完整占位寻路。
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World",
+		Meta = (DisplayName = "启用持续阻塞恢复", ToolTip = "持续两秒无法执行同一受阻路点后，用剩余预算尝试完整占位寻路"))
+	bool bEnableStalledPathRecovery = false;
 };
 
-/** UE 导航世界创建参数（包含世界坐标原点平移与 Recast 静态提供者配置） */
+/** UE 导航世界创建参数（包含水平变换与 Recast 静态提供者配置） */
 USTRUCT(BlueprintType)
 struct TIREFLYCOMBATNAVIGATION_API FTcnWorldInitParams
 {
@@ -168,7 +177,7 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnWorldInitParams
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
 	FTcnWorldConfig Config;
 
-	/** 世界空间棋盘原点（XY 在 Subsystem/Recast/DebugDraw 边界做双向平移，Z 作为基准地面高度） */
+	/** 局部 (0,0) 在世界中的位置，Z 作为基准地面高度。 */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
 	FVector BoardOrigin = FVector::ZeroVector;
 
@@ -179,11 +188,25 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnWorldInitParams
 	/** Recast 逐格投影查询范围（ProjectPointToNavigation QueryExtent） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
 	FVector RecastQueryExtent = FVector(16.0, 16.0, 500.0);
+
+	// 局部 X 轴相对于世界 X 轴的 UE 水平角，单位为度。
+	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|World")
+	double BoardYawDegrees = 0.0;
 };
 
 #pragma endregion
 
 #pragma region RequestsAndSnapshots
+
+// 注册预检和实际登记共用的空间判定。
+UENUM(BlueprintType)
+enum class ETcnRegistrationResult : uint8
+{
+	RR_Success = 0 UMETA(DisplayName = "允许登记", ToolTip = "完整碰撞圆位于战场内"),
+	RR_InvalidWorld = 1 UMETA(DisplayName = "世界失效", ToolTip = "导航世界不存在或已销毁"),
+	RR_InvalidInput = 2 UMETA(DisplayName = "参数无效", ToolTip = "包含非有限数或无效半径"),
+	RR_OutsideBounds = 3 UMETA(DisplayName = "碰撞圆越界", ToolTip = "指定位置无法容纳完整碰撞圆"),
+};
 
 /** 单位注册参数（纯导航属性，零宿主业务词汇） */
 USTRUCT(BlueprintType)
@@ -197,7 +220,7 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnUnitSpawnParams
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|Unit")
 	double Y = 0.0;
 
-	/** 初始朝向（弧度，内核空间标准角度） */
+	/** 初始朝向（弧度，子系统接收世界角，内核接收局部角） */
 	UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "TireflyCombatNavigation|Unit")
 	double Facing = 0.0;
 
@@ -479,6 +502,18 @@ struct TIREFLYCOMBATNAVIGATION_API FTcnWorldDiagnostics
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "TireflyCombatNavigation|Diagnostics")
 	int32 ActiveUnitCount = 0;
+
+	// 尚未转为实际单位的有效预留数。
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "TireflyCombatNavigation|Diagnostics")
+	int32 LandingReservationCount = 0;
+
+	// 当前世界建场时是否明确开启持续阻塞恢复。
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "TireflyCombatNavigation|Diagnostics")
+	bool bStalledPathRecoveryEnabled = false;
+
+	// 本次模拟额外发起的真实占位寻路次数，重置模拟后清零。
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "TireflyCombatNavigation|Diagnostics")
+	int32 StalledPathRecoveryAttempts = 0;
 
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "TireflyCombatNavigation|Diagnostics")
 	int32 ActiveWallCount = 0;

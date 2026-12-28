@@ -8,6 +8,26 @@ namespace TcnConstants
 {
 	// 细栅格与固定逻辑帧率常量
 	inline constexpr double DefaultCellSize = 32.0;
+
+	// 局部坐标旋转往返可能落到格线的前一个浮点值，只在求索引时消除舍入误差。
+	FORCEINLINE int32 FloorGridCoordinate(double Coordinate)
+	{
+		const double Boundary = FMath::RoundToDouble(Coordinate);
+		return FMath::FloorToInt(FMath::Abs(Coordinate - Boundary) <= 1.e-9 ? Boundary : Coordinate);
+	}
+
+	/**
+	 * @param Index 从零开始的格号
+	 * @param CellSize 导航格长或聚合格长
+	 * @param Length 物理边长
+	 * @return 考虑末格被外框截断后的实际中心。
+	 */
+	FORCEINLINE double GridCenter(int32 Index, double CellSize, double Length)
+	{
+		const double Start = Index * CellSize;
+		return Start + FMath::Min(CellSize, Length - Start) * 0.5;
+	}
+
 	inline constexpr int32 DefaultGridWidth = 80;
 	inline constexpr int32 DefaultGridHeight = 64;
 	inline constexpr int32 LogicHz = 30;

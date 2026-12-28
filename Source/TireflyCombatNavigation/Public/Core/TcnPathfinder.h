@@ -28,6 +28,8 @@ struct FTcnLocalPathQuery
 	bool bForbidRetreat = false;
 	const int32* RecentCells = nullptr;
 	int32 RecentCellCount = 0;
+	// 仅在已有路点被真实扫掠持续拒绝后启用。常规搜索仍按原有格心判定。
+	bool bCheckFullFootprint = false;
 };
 
 /** 局部 8 向定点动态 A* 查询结果 */

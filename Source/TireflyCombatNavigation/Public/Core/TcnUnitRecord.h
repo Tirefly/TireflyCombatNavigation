@@ -217,6 +217,18 @@ struct FTcnUnitRecord
 	int32 YieldOtherFrames = 0;
 	int32 LocalRepathCooldown = 0;
 	int32 RetryCount = 0;
+	// 仅记录正常局部路径首点与实际动态扫掠冲突，任一方移动后证据失效。
+	FTcnUnitHandle StallBlocker;
+	// 即使两个目标位于同一点，也不能继承上一次的阻塞记录。
+	FTcnUnitHandle StallTarget;
+	// 以首次确认位置限制累计漂移，不仅检查单步速度。
+	FVector2D StallCenter = FVector2D::ZeroVector;
+	// 阻挡者首次被确认时的局部位置。
+	FVector2D StallBlockerCenter = FVector2D::ZeroVector;
+	// 指向不同首点或不同推进目标时须重新观察。
+	int32 StallWaypoint = INDEX_NONE;
+	// 记录当前路段的实际推进目标。
+	FVector2D StallGoal = FVector2D::ZeroVector;
 	int32 StuckFrames = 0;
 
 	// 最近访问格环形缓冲（防原地绕圈）

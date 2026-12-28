@@ -58,6 +58,24 @@ public:
 	/** 清空全部单位、集群、动态墙并重置帧计数与 PRNG（保留静态地形掩码） */
 	void ResetSimulation();
 
+	// 返回当前模拟轮次。只用于识别旧请求，不作为稳定顺序。
+	int64 GetSimulationId() const { return PathMap.GetSimulationId(); }
+
+	// 返回此刻尚在内核中等待消费的事件数。
+	int32 GetPendingEventCount() const
+	{
+		return PendingReviewEvents.Num() + PendingForcedMotionEvents.Num() + PendingWallDisplacedEvents.Num();
+	}
+
+	// 返回仍在管理的编队数量。
+	int32 GetClusterCount() const { return Clusters.Num(); }
+
+	// 返回当前帧已消耗的搜索扩展次数。
+	int32 GetLocalBudgetUsed() const { return Pathfinder.GetFrameLocalBudgetUsed(); }
+
+	// 返回指定预留凭据是否仍存在于当前模拟。
+	bool IsLandingValid(FTcnLandingHandle Handle) const { return FindLandingIndex(Handle) != INDEX_NONE; }
+
 	/** 运行时热调避障参数（严禁重置正在进行的后退复核计时器） */
 	void ApplyTuningOverride(const FTcnNavTuningParams& InTuning);
 
@@ -67,10 +85,51 @@ public:
 	/** 从已绑定的静态导航提供者增量同步指定网格矩形（供 Recast 局部刷新调用） */
 	void SyncStaticTerrainRect(int32 MinX, int32 MinY, int32 MaxX, int32 MaxY);
 
+	// 返回新增障碍的代际句柄。所有几何参数均为场地局部值。
+	FTcnStaticObstacleHandle AddStaticObstacle(const FTcnStaticObstacleParams& LocalParams);
+
+	// 返回是否已完整替换，失败不改变路径和旧障碍。
+	bool ReplaceStaticObstacle(FTcnStaticObstacleHandle Handle, const FTcnStaticObstacleParams& LocalParams);
+
+	// 返回是否已移除指定障碍，不影响同格其他层。
+	bool RemoveStaticObstacle(FTcnStaticObstacleHandle Handle);
+
+	// 返回是否成功按原有形状重建栅格覆盖。
+	bool RefreshStaticObstacle(FTcnStaticObstacleHandle Handle);
+
+	// 返回合法落点或拒绝原因，不登记、不预留也不使用随机数。
+	FTcnLandingResult QueryLanding(const FTcnLandingQuery& Query) const;
+
+	// 按调用顺序重新选点并独占圆形空间，成功返回凭据。
+	FTcnLandingResult ReserveLanding(const FTcnLandingQuery& Query, int64 RequestId);
+
+	/**
+	 * @param Reservation 本次申请返回的凭据
+	 * @param RequestId 原请求身份
+	 * @param Spawn 除位置外的登记参数，半径必须与预留一致
+	 * @return 成功时返回唯一单位句柄，失败不产生单位。
+	 */
+	FTcnLandingResult CommitLanding(
+		FTcnLandingHandle Reservation,
+		int64 RequestId,
+		const FTcnUnitSpawnParams& Spawn);
+
+	// 只释放匹配身份的未提交预留，返回操作结果。
+	FTcnLandingResult CancelLanding(FTcnLandingHandle Reservation, int64 RequestId);
+
+	// 返回是否仍属于该请求且有效。
+	bool IsLandingReservationValid(FTcnLandingHandle Reservation, int64 RequestId) const;
+
+	// 将已登记到该格的预留复制到单格快照。
+	void AppendLandingReservations(FTcnCellInfo& Cell) const;
+
 	// --- 单位管理 ---
 
-	/** 注册导航单位并立即写入细栅格 Footprint */
-	FTcnUnitHandle RegisterUnit(const FTcnUnitSpawnParams& Params);
+	// 只检查局部位置和参数，返回拒绝原因，不改动占位。
+	ETcnRegistrationResult CheckUnitRegistration(const FTcnUnitSpawnParams& Params) const;
+
+	// 返回新句柄，失败时不占用槽位，可选回传检查结果。
+	FTcnUnitHandle RegisterUnit(const FTcnUnitSpawnParams& Params, ETcnRegistrationResult* OutResult = nullptr);
 
 	/** 注销单位并立即释放 Footprint（含半空强制位移中的预留落点，确保零幽灵占位） */
 	bool UnregisterUnit(FTcnUnitHandle Handle);
@@ -148,6 +207,36 @@ public:
 		TArray<FTcnKernelWallDisplacedEvent>& OutWallDisplacedEvents);
 
 private:
+	// 记录的是最终候选圆，提交时不得重新搜索其他位置。
+	struct FReservedLanding
+	{
+		// 代际凭据与调用方标识分开检查。
+		FTcnLandingHandle Handle;
+		int64 RequestId = 0;
+		// 局部圆心与实际半径。
+		FVector2D Center = FVector2D::ZeroVector;
+		double Radius = 0.0;
+		// 路径图的动态覆盖，按原格号撤销。
+		TArray<int32> Cells;
+	};
+
+	// 返回只读选点结果，复核既有预留时只排除自身。
+	FTcnLandingResult FindLanding(const FTcnLandingQuery& Query, int64 IgnoreSerial) const;
+
+	// 返回当前有效预留的槽位，未找到时返回 INDEX_NONE。
+	int32 FindLandingIndex(FTcnLandingHandle Handle) const;
+
+	// 由场地、单位或落点发生变化的写操作主动触发，不让查询产生清理副作用。
+	void ReleaseInvalidLandings();
+
+	// 撤销本次预留的动态格，保留同格其他引用。
+	void ReleaseLanding(int32 Index);
+
+	// 当前世界内递增，重置模拟也不能复用旧凭据。
+	int64 LastLandingSerial = 0;
+	// 按宿主申请顺序保存。
+	TArray<FReservedLanding> ReservedLandings;
+
 	// 内部辅助结构
 	struct FTcnSweepHitDecision
 	{
@@ -206,6 +295,18 @@ private:
 	// 主循环与步进转向分离（TcnNavWorld_Movement.cpp）
 	void UpdateClusters();
 	void UpdateUnitNav(uint32 UnitIndex);
+	/**
+	 * 只在重复的动态占位冲突下重新检查原路点。
+	 * @param UnitIndex 当前单位槽位
+	 * @param TargetUnitIndex 追击对象，普通扫掠时排除
+	 * @param Query 当前普通局部查询，保持原有评分、偏侧、预算及目标
+	 * @param InOutPath 存在可用恢复路径才替换原结果
+	 */
+	void TryRecoverStalledPath(
+		uint32 UnitIndex,
+		uint32 TargetUnitIndex,
+		const FTcnLocalPathQuery& Query,
+		FTcnLocalPathResult& InOutPath);
 	void StepCLrPath(uint32 UnitIndex, double GoalX, double GoalY, uint32 TargetUnitIndex);
 	FTcnSweepHitDecision HandleSweepHits(
 		uint32 UnitIndex,
@@ -253,6 +354,9 @@ private:
 		double& OutY) const;
 	void StartForcedMotionInternal(uint32 UnitIndex, const FTcnForcedMotionState& Motion);
 	void StepForcedMotion(uint32 UnitIndex);
+
+	// 静态层变化后清除过期路点，保留已有指令、预留和复核时钟。
+	void InvalidateStaticPaths();
 
 	// 动态墙体（TcnNavWorld_DynamicWall.cpp）
 	void UpdateDynamicWalls();

@@ -10,6 +10,7 @@ FTcnDynamicWallHandle FTcnNavWorld::AddDynamicWall(const FTcnDynamicWallParams& 
 		return Handle;
 	}
 	ResolveDynamicWallPlacement(Handle);
+	ReleaseInvalidLandings();
 	return Handle;
 }
 
@@ -47,7 +48,7 @@ void FTcnNavWorld::UpdateDynamicWalls()
 		{
 			continue;
 		}
-		FTcnDynamicWallHandle Handle{ static_cast<uint32>(Index), Wall.Generation };
+		FTcnDynamicWallHandle Handle{ static_cast<uint32>(Index), Wall.Generation, PathMap.GetSimulationId() };
 		if (FTcnDynamicWallRecord* MutableWall = PathMap.GetDynamicWallMutable(Handle))
 		{
 			MutableWall->Remaining -= TcnConstants::LogicDt;

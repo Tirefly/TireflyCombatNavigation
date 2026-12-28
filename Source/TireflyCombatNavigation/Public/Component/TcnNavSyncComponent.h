@@ -39,6 +39,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category = "Tirefly|CombatNavigation|Sync")
 	void UnbindFromNavUnit();
 
+	// 仅两项身份都匹配才解绑。迟到的解绑请求不能解除其他轮次的新绑定。
+	UFUNCTION(BlueprintCallable, Category = "Tirefly|CombatNavigation|Sync")
+	bool UnbindIfMatches(FTcnNavWorldHandle ExpectedWorld, FTcnUnitHandle ExpectedUnit);
+
 	/** 检查组件是否已绑定有效导航句柄 */
 	UFUNCTION(BlueprintPure, Category = "Tirefly|CombatNavigation|Sync")
 	bool IsBoundToNavUnit() const;

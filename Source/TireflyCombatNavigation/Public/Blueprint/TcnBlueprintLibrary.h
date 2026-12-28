@@ -6,6 +6,7 @@
 #include "Kismet/BlueprintFunctionLibrary.h"
 #include "Types/TcnHandles.h"
 #include "Types/TcnNavTypes.h"
+#include "Types/TcnSpatialTypes.h"
 #include "TcnBlueprintLibrary.generated.h"
 
 #pragma region BlueprintLibrary
@@ -43,6 +44,24 @@ public:
 	/** 比较两个动态墙体句柄是否相等 */
 	UFUNCTION(BlueprintPure, Category = "TireflyCombatNavigation|Handle", meta = (DisplayName = "Equal (TcnDynamicWallHandle)", CompactNodeTitle = "=="))
 	static bool EqualEqual_DynamicWallHandle(FTcnDynamicWallHandle A, FTcnDynamicWallHandle B);
+
+	// 返回静障句柄是否已分配。是否仍在场由所属导航世界核对。
+	UFUNCTION(BlueprintPure, Category = "TireflyCombatNavigation|Handle")
+	static bool IsStaticObstacleHandleValid(FTcnStaticObstacleHandle Handle);
+
+	// 返回是否为同一世界中的同一代静障。
+	UFUNCTION(BlueprintPure, Category = "TireflyCombatNavigation|Handle",
+		Meta = (DisplayName = "Equal (TcnStaticObstacleHandle)", CompactNodeTitle = "=="))
+	static bool EqualEqual_StaticObstacleHandle(FTcnStaticObstacleHandle A, FTcnStaticObstacleHandle B);
+
+	// 返回是否已分配，不代表凭据现在仍有效。
+	UFUNCTION(BlueprintPure, Category = "TireflyCombatNavigation|Handle")
+	static bool IsLandingHandleValid(FTcnLandingHandle Handle);
+
+	// 返回凭据的所属世界和序号是否相同。
+	UFUNCTION(BlueprintPure, Category = "TireflyCombatNavigation|Handle",
+		Meta = (DisplayName = "Equal (TcnLandingHandle)", CompactNodeTitle = "=="))
+	static bool EqualEqual_LandingHandle(FTcnLandingHandle A, FTcnLandingHandle B);
 
 	/** 计算两个 2D 圆形单位之间的边缘到边缘距离（负值表示重叠深度） */
 	UFUNCTION(BlueprintPure, Category = "TireflyCombatNavigation|Math")
